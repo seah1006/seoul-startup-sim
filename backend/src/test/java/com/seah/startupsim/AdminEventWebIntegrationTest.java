@@ -85,6 +85,29 @@ class AdminEventWebIntegrationTest {
     }
 
     @Test
+    void omittedClassificationUsesExistingDataDefinitionForValidationAndSave() throws Exception {
+        long id = jdbc.queryForObject("SELECT id FROM turning_points WHERE code = 'MD_FOOT_TRAFFIC_DOWN'", Long.class);
+        int rev = jdbc.queryForObject("SELECT rev FROM turning_points WHERE id = ?", Integer.class, id);
+        String path = "/admin/turning-points/" + id;
+        String original = (String) mvc().perform(get(path).with(user("admin").roles("ADMIN"))).andExpect(status().isOk())
+                .andReturn().getModelAndView().getModel().get("definition");
+        var data = (tools.jackson.databind.node.ObjectNode) json.readTree(original);
+        data.remove("tier");
+        data.remove("source");
+        var previousCondition = data.get("conditionExpr");
+        data.set("conditionExpr", json.readTree("{}"));
+        mvc().perform(post(path).param("definition", json.writeValueAsString(data)).with(user("admin").roles("ADMIN")).with(csrf()))
+                .andExpect(status().isBadRequest()).andExpect(content().string(containsString("conditionExpr:")));
+        assertEquals(rev, jdbc.queryForObject("SELECT rev FROM turning_points WHERE id = ?", Integer.class, id));
+        data.set("conditionExpr", previousCondition);
+        mvc().perform(post(path).param("definition", json.writeValueAsString(data)).with(user("admin").roles("ADMIN")).with(csrf()))
+                .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl(path));
+        assertEquals("MINOR", jdbc.queryForObject("SELECT tier FROM turning_points WHERE id = ?", String.class, id));
+        assertEquals("DATA", jdbc.queryForObject("SELECT source FROM turning_points WHERE id = ?", String.class, id));
+        assertEquals(rev + 1, jdbc.queryForObject("SELECT rev FROM turning_points WHERE id = ?", Integer.class, id));
+    }
+
+    @Test
     @DisplayName("JSON 편집은 같은 검증기로 거부하면 오류 경로를 보여 주고 저장하지 않는다")
     void edit() throws Exception {
         long id = jdbc.queryForObject("SELECT id FROM turning_points WHERE code = 'RENT_HIKE'", Long.class);
@@ -118,6 +141,7 @@ class AdminEventWebIntegrationTest {
         title.put("title", "임대료 재계약 통보");
         title.put("tier", "MINOR");
         title.put("source", "DATA");
+        title.set("conditionExpr", json.readTree("{\"var\":\"area.openings\",\"op\":\">=\",\"value\":1}"));
         String retitled = json.writeValueAsString(title);
         mvc().perform(post(path).param("definition", retitled).with(user("admin").roles("ADMIN")).with(csrf()))
                 .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl(path));

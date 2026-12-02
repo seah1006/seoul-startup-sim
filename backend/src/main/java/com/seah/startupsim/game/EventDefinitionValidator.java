@@ -230,14 +230,15 @@ public final class EventDefinitionValidator {
         String tier = node.has("tier") ? choice(node.get("tier"), "tier", Set.of("MAJOR", "MINOR")) : "MAJOR";
         String source = node.has("source") ? choice(node.get("source"), "source", Set.of("STORY", "DATA")) : "STORY";
         var parsedCondition = condition(node.get("conditionExpr"), Scope.TURNING_POINT);
-        Set<String> variables = new HashSet<>();
+        Set<String> variables = null;
         if (source.equals("DATA")) {
             require(tier.equals("MINOR"), "tier", "DATA 사건에는 MINOR 등급이 필요합니다.");
+            variables = new HashSet<>();
             areaComparisons(parsedCondition, variables);
             require(!variables.isEmpty(), "conditionExpr", "DATA 사건에는 상권 변수 비교가 필요합니다.");
-            dataTokens(node.get("title"), "title", variables);
-            dataTokens(node.get("description"), "description", variables);
         }
+        dataTokens(node.get("title"), "title", variables);
+        dataTokens(node.get("description"), "description", variables);
         optionalInteger(node, "cooldownQuarters", 0, 20);
         optionalInteger(node, "maxFires", 1, 10);
         optionalInteger(node, "minTurn", 0, 40);
@@ -258,8 +259,8 @@ public final class EventDefinitionValidator {
             effects(option.get("onFail"), false, p + ".onFail");
             tokens(text(option.get("successText"), p + ".successText", 1, 300), p + ".successText");
             tokens(text(option.get("failText"), p + ".failText", 1, 300), p + ".failText");
-            if (source.equals("DATA")) {
-                for (String key : List.of("label", "successText", "failText")) dataTokens(option.get(key), p + "." + key, variables);
+            for (String key : List.of("label", "successText", "failText")) {
+                dataTokens(option.get(key), p + "." + key, variables);
             }
         }
     }

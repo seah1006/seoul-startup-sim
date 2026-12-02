@@ -237,7 +237,7 @@ class EventFlowIntegrationTest {
         assertInvalidDefinition("options[0].successText:", () -> validator.turningPoint(data));
         firstOption.put("successText", successText);
         validator.turningPoint(data);
-        definitions.update(EventDefinitionRepository.Kind.TURNING_POINT, definition.id(), data);
+        definitions.update(EventDefinitionRepository.Kind.TURNING_POINT, definition, data);
         var saved = definitions.raw(EventDefinitionRepository.Kind.TURNING_POINT, definition.id());
         assertEquals("MINOR", saved.data().get("tier").asString());
         assertEquals("DATA", saved.data().get("source").asString());

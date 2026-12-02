@@ -1,5 +1,6 @@
 package com.seah.startupsim.game;
 
+import com.seah.startupsim.ranking.RankingBatch;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -27,6 +28,7 @@ import org.springframework.web.context.WebApplicationContext;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -54,6 +56,7 @@ class EndingIntegrationTest {
     @Autowired GameRepository repository;
     @Autowired AdvanceService advance;
     @Autowired EndingService sell;
+    @Autowired RankingBatch rankingBatch;
     @Autowired TurningPointService points;
     @Autowired WebApplicationContext context;
     @Autowired tools.jackson.databind.ObjectMapper json;
@@ -343,6 +346,32 @@ class EndingIntegrationTest {
                 .andExpect(jsonPath("$.endingType").value("SOLD")).andExpect(jsonPath("$.version").value(version + 1))
                 .andExpect(jsonPath("$.pendingTurningPoint").value(false));
     }
+    @Test
+    void legacyMissionIsNullInRankingAndSummaryAndHiddenInShare() throws Exception {
+        var mvc = MockMvcBuilders.webAppContextSetup(context).apply(SecurityMockMvcConfigurers.springSecurity()).build();
+        long id = game();
+        playQuarters(id, 4);
+        sell.sell(id, user, "legacy-mission-sale", repository.state(id, user).version());
+        jdbc.update("UPDATE game_records SET mission_code = NULL WHERE game_id = ?", id);
+        var now = java.time.Instant.now();
+        var date = now.atZone(GameRecordRepository.KST).toLocalDate();
+        jdbc.update("UPDATE game_records SET ranking_date = ? WHERE game_id = ?", date, id);
+        assertTrue(rankingBatch.refresh(now).executed());
+        var ranking = json.readTree(mvc.perform(get("/api/rankings").param("date", date.toString()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        var entry = ranking.get("entries").valueStream().filter(e -> e.get("gameId").longValue() == id).findFirst().orElseThrow();
+        assertTrue(entry.path("missionCode").isNull());
+        assertTrue(entry.path("missionTitle").isNull());
+        var summary = json.readTree(mvc.perform(get("/api/games/{id}/summary", id).header("X-Guest-Token", token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertTrue(summary.path("mission").isNull());
+        String html = mvc.perform(get("/share/{id}", id)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(html.contains("가상 가게"));
+        assertFalse(html.contains("미달성"));
+        assertFalse(html.contains("목표:"));
+    }
+
     @Test
     @DisplayName("요약: 소유자만, 종료 전 409 GAME_NOT_ENDED, 종료 후 game_records 원본과 계약 필드")
     void summaryContract() throws Exception {

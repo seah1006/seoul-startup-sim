@@ -1,6 +1,7 @@
 package com.seah.startupsim.game;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -90,6 +91,28 @@ class MinorEventContentTest {
         assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1001", String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1002", String.class)).isEqualTo("SURVIVE_3Y");
         assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1003", String.class)).isEqualTo("SECOND_SHOP");
+    }
+
+    @Test
+    void everyStorySeedPassesValidator() {
+        var rows = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).raw(EventDefinitionRepository.Kind.TURNING_POINT)
+                .stream().filter(row -> row.data().get("source").asString().equals("STORY")).toList();
+        assertThat(rows).isNotEmpty();
+        rows.forEach(row -> VALIDATOR.turningPoint(row.data()));
+    }
+
+    @Test
+    void storyRejectsDataTokensInEveryTextField() {
+        var raw = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).raw(EventDefinitionRepository.Kind.TURNING_POINT);
+        var story = raw.stream().filter(row -> row.code().equals("RENT_HIKE")).findFirst().orElseThrow().data();
+        for (String field : List.of("title", "description", "label", "successText", "failText")) {
+            var node = (tools.jackson.databind.node.ObjectNode) story.deepCopy();
+            boolean topLevel = field.equals("title") || field.equals("description");
+            var target = topLevel ? node : (tools.jackson.databind.node.ObjectNode) node.get("options").get(0);
+            target.put(field, topLevel ? "{area.quarterLabel}" : "{area.openings}");
+            assertThatThrownBy(() -> VALIDATOR.turningPoint(node)).isInstanceOf(GameException.class)
+                    .hasMessageStartingWith((topLevel ? "" : "options[0].") + field + ":");
+        }
     }
 
     @Test

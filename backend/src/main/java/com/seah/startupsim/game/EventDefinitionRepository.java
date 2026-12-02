@@ -141,8 +141,8 @@ public class EventDefinitionRepository {
     }
 
     /** 호출자가 검증을 끝낸 정의를 저장한다. code는 바꿀 수 없고 리비전은 1 오른다. */
-    public void update(Kind kind, long id, JsonNode data) {
-        Definition current = raw(kind, id);
+    public void update(Kind kind, Definition current, JsonNode data) {
+        long id = current.id();
         if (!current.code().equals(data.get("code").asString())) {
             throw new GameException(400, "INVALID_EXPRESSION", "code: 코드는 바꿀 수 없습니다.");
         }
@@ -179,8 +179,7 @@ public class EventDefinitionRepository {
                 data.has("probMax") ? data.get("probMax").doubleValue() : 1,
                 integer(data, "cooldownQuarters", 4), integer(data, "maxFires", 1), integer(data, "minTurn", 0),
                 integer(data, "priority", 50), enabled,
-                data.has("tier") ? data.get("tier").asString() : raw(Kind.TURNING_POINT, id).data().get("tier").asString(),
-                data.has("source") ? data.get("source").asString() : raw(Kind.TURNING_POINT, id).data().get("source").asString(), id);
+                data.get("tier").asString(), data.get("source").asString(), id);
         List<Integer> orders = new ArrayList<>();
         for (JsonNode option : data.get("options")) {
             orders.add(option.get("orderNo").intValue());

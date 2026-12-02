@@ -16,6 +16,8 @@ import type {
   Stores,
   TurningPoint,
   RecordSnapshot,
+  GameSummary,
+  RankingEntry,
 } from '../types';
 export const missions: Mission[] = [
   {
@@ -270,8 +272,16 @@ const records: RecordSnapshot[] = [
     shareUrl: '/share/103',
   },
 ];
+export const legacyRecord: RecordSnapshot = {
+  ...records[0],
+  gameId: 106,
+  shopName: '가상 오래된 골목 찻집',
+  shareUrl: '/share/106',
+};
+const legacyBestQuarterProfit = 0;
 const demoRecords = [
   ...records,
+  legacyRecord,
   { ...records[0], gameId: 104, shopName: '가상 별빛우체국 찻집', shareUrl: '/share/104' },
   { ...records[0], gameId: 105, shopName: '가상 달빛정원 찻집', shareUrl: '/share/105' },
 ];
@@ -350,50 +360,74 @@ export async function mockRequest<T>(
         if (date && (date < oldest || date > today))
           throw Object.assign(new Error('최근 7일만 조회할 수 있어요.'), { status: 400 });
         const kind = query.get('kind') || 'ALL';
+        type RankedRecord = RankingEntry & {
+          areaCode?: string;
+          serviceCode?: string;
+          bestQuarterProfit: number;
+        };
         const entries = Object.values(db)
-          .filter((r) => r.game.status === 'ENDED' && (!date || date === today))
+          .filter(({ game }) => game.status === 'ENDED' && game.endingType !== null)
+          .map<RankedRecord>(({ game, turns }) => ({
+            rank: 0,
+            gameId: game.gameId,
+            missionCode: game.mission.code,
+            missionTitle: game.mission.title,
+            missionAchieved: game.mission.achieved,
+            nickname: '연습 사장님',
+            ownerName: game.owner.name,
+            shopName: game.shop?.shopName || '연습 가게',
+            areaCode: game.shop?.areaCode,
+            areaName: game.shop?.areaName || '',
+            serviceCode: game.shop?.serviceCode,
+            serviceName: game.shop?.serviceName || '',
+            endingType: game.endingType!,
+            survivedQuarters: turns.length,
+            totalProfit: turns.reduce((n, t) => n + t.profit, 0),
+            bestQuarterProfit: Math.max(0, ...turns.map((t) => t.profit)),
+          }));
+        entries.push({
+          gameId: legacyRecord.gameId,
+          ownerName: legacyRecord.ownerName,
+          shopName: legacyRecord.shopName,
+          areaName: legacyRecord.areaName,
+          areaCode: legacyRecord.areaCode,
+          serviceName: legacyRecord.serviceName,
+          serviceCode: legacyRecord.serviceCode,
+          endingType: legacyRecord.endingType,
+          survivedQuarters: legacyRecord.survivedQuarters,
+          totalProfit: legacyRecord.totalProfit,
+          rank: 0,
+          nickname: legacyRecord.ownerName,
+          missionCode: null,
+          missionTitle: null,
+          missionAchieved: false,
+          bestQuarterProfit: legacyBestQuarterProfit,
+        });
+        const compare = (a: RankedRecord, b: RankedRecord) =>
+          b.survivedQuarters - a.survivedQuarters ||
+          b.totalProfit - a.totalProfit ||
+          b.bestQuarterProfit - a.bestQuarterProfit;
+        const ranked = entries
+          .filter(() => !date || date === today)
           .filter(
             (r) =>
               kind === 'ALL' ||
-              (kind === 'INDUSTRY' ? r.game.shop?.serviceCode : r.game.shop?.areaCode) ===
-                query.get('key'),
+              (kind === 'INDUSTRY' ? r.serviceCode : r.areaCode) === query.get('key'),
           )
-          .sort(
-            (a, b) =>
-              b.turns.length - a.turns.length ||
-              b.turns.reduce((n, t) => n + t.profit, 0) -
-                a.turns.reduce((n, t) => n + t.profit, 0) ||
-              Math.max(0, ...b.turns.map((t) => t.profit)) -
-                Math.max(0, ...a.turns.map((t) => t.profit)),
-          )
-          .map((r, _i, list) => ({
-            rank:
-              list.findIndex(
-                (x) =>
-                  x.turns.length === r.turns.length &&
-                  x.turns.reduce((n, t) => n + t.profit, 0) ===
-                    r.turns.reduce((n, t) => n + t.profit, 0) &&
-                  Math.max(0, ...x.turns.map((t) => t.profit)) ===
-                    Math.max(0, ...r.turns.map((t) => t.profit)),
-              ) + 1,
-            gameId: r.game.gameId,
-            missionCode: r.game.mission.code,
-            missionTitle: r.game.mission.title,
-            missionAchieved: r.game.mission.achieved,
-            nickname: '연습 사장님',
-            ownerName: r.game.owner.name,
-            shopName: r.game.shop?.shopName || '연습 가게',
-            areaName: r.game.shop?.areaName || '',
-            serviceName: r.game.shop?.serviceName || '',
-            endingType: r.game.endingType,
-            survivedQuarters: r.turns.length,
-            totalProfit: r.turns.reduce((n, t) => n + t.profit, 0),
-          }));
+          .sort(compare)
+          .map((row, _, sorted) => {
+            const { bestQuarterProfit, areaCode, serviceCode, ...entry } = row;
+            void bestQuarterProfit;
+            void areaCode;
+            void serviceCode;
+            entry.rank = sorted.findIndex((other) => compare(row, other) === 0) + 1;
+            return entry;
+          });
         result = {
           date: query.get('date') || new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10),
           refreshedAt: new Date().toISOString(),
           kind,
-          entries: entries.slice(0, Number(query.get('limit')) || entries.length),
+          entries: ranked.slice(0, Number(query.get('limit')) || ranked.length),
         };
       },
     },
@@ -471,7 +505,13 @@ export async function mockRequest<T>(
             status: 404,
             code: 'NOT_FOUND',
           });
-        return { ...record, mission: initialMission(), bestQuarterProfit: 0, shopCount: 1 } as T;
+        const summary: GameSummary = {
+          ...record,
+          mission: id === legacyRecord.gameId ? null : initialMission(),
+          bestQuarterProfit: id === legacyRecord.gameId ? legacyBestQuarterProfit : 0,
+          shopCount: 1,
+        };
+        return summary as T;
       },
     },
     {
