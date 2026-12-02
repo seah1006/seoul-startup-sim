@@ -59,6 +59,10 @@ public final class EventText {
         return rendered.toString();
     }
 
+    static Matcher dataTokens(String text) {
+        return DATA_TOKEN.matcher(text);
+    }
+
     /** 검증용: 허용된 치환 변수를 모두 지운 나머지. 여기에 중괄호가 남으면 허용되지 않은 변수다. */
     public static String withoutTokens(String text) {
         return DATA_TOKEN.matcher(TOKEN.matcher(text).replaceAll("")).replaceAll("");

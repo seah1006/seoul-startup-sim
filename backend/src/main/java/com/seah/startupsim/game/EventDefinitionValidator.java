@@ -217,7 +217,7 @@ public final class EventDefinitionValidator {
         if (node.has("description")) {
             tokens(text(node.get("description"), "description", 0, 400), "description");
         }
-        condition(node.get("conditionExpr"), Scope.TURNING_POINT);
+
         number(node.get("baseProbability"), "baseProbability", 0, 1);
         var formula = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
         formula.set("base", node.get("baseProbability"));
@@ -227,8 +227,17 @@ public final class EventDefinitionValidator {
             formula.set("statBonus", node.get("statBonus"));
         }
         formula(formula, "fireFormula");
-        if (node.has("tier")) choice(node.get("tier"), "tier", Set.of("MAJOR", "MINOR"));
-        if (node.has("source")) choice(node.get("source"), "source", Set.of("STORY", "DATA"));
+        String tier = node.has("tier") ? choice(node.get("tier"), "tier", Set.of("MAJOR", "MINOR")) : "MAJOR";
+        String source = node.has("source") ? choice(node.get("source"), "source", Set.of("STORY", "DATA")) : "STORY";
+        var parsedCondition = condition(node.get("conditionExpr"), Scope.TURNING_POINT);
+        Set<String> variables = new HashSet<>();
+        if (source.equals("DATA")) {
+            require(tier.equals("MINOR"), "tier", "DATA 사건에는 MINOR 등급이 필요합니다.");
+            areaComparisons(parsedCondition, variables);
+            require(!variables.isEmpty(), "conditionExpr", "DATA 사건에는 상권 변수 비교가 필요합니다.");
+            dataTokens(node.get("title"), "title", variables);
+            dataTokens(node.get("description"), "description", variables);
+        }
         optionalInteger(node, "cooldownQuarters", 0, 20);
         optionalInteger(node, "maxFires", 1, 10);
         optionalInteger(node, "minTurn", 0, 40);
@@ -249,6 +258,30 @@ public final class EventDefinitionValidator {
             effects(option.get("onFail"), false, p + ".onFail");
             tokens(text(option.get("successText"), p + ".successText", 1, 300), p + ".successText");
             tokens(text(option.get("failText"), p + ".failText", 1, 300), p + ".failText");
+            if (source.equals("DATA")) {
+                for (String key : List.of("label", "successText", "failText")) dataTokens(option.get(key), p + "." + key, variables);
+            }
+        }
+    }
+
+    private void areaComparisons(EventDsl.Condition condition, Set<String> variables) {
+        switch (condition) {
+            case EventDsl.Comparison comparison -> {
+                if (comparison.variable().startsWith("area.")) variables.add(comparison.variable());
+            }
+            case EventDsl.Group group -> group.children().forEach(child -> areaComparisons(child, variables));
+            case EventDsl.Negation negation -> areaComparisons(negation.child(), variables);
+            case EventDsl.Always ignored -> {}
+        }
+    }
+
+    private void dataTokens(JsonNode value, String path, Set<String> variables) {
+        if (value == null) return;
+        var matcher = EventText.dataTokens(value.asString());
+        while (matcher.find()) {
+            String variable = "area." + matcher.group(1);
+            require(variables != null && (variable.equals("area.quarterLabel") || variables.contains(variable)),
+                    path, "상권 치환 변수를 지원하지 않거나 조건에 없는 변수입니다: " + variable);
         }
     }
 
@@ -267,6 +300,7 @@ public final class EventDefinitionValidator {
         enabled(node);
         condition(node.get("conditionExpr"), Scope.REACTION);
         tokens(text(node.get("text"), "text", 2, 300), "text");
+        dataTokens(node.get("text"), "text", null);
     }
 
     /** 이름·선택 조사 쌍과 DATA 표시 변수만 허용한다. */
@@ -281,13 +315,16 @@ public final class EventDefinitionValidator {
                 Set.of("code", "title", "stat", "difficulty", "conditionExpr", "successText", "failText", "onSuccess", "onFail"));
         code(node);
         tokens(text(node.get("title"), "title", 2, 60), "title");
+        dataTokens(node.get("title"), "title", null);
         stat(node.get("stat"), "stat");
         integer(node.get("difficulty"), "difficulty", 20, 80);
         optionalInteger(node, "weight", 1, 100);
         enabled(node);
         condition(node.get("conditionExpr"), Scope.MOMENT);
         tokens(text(node.get("successText"), "successText", 2, 300), "successText");
+        dataTokens(node.get("successText"), "successText", null);
         tokens(text(node.get("failText"), "failText", 2, 300), "failText");
+        dataTokens(node.get("failText"), "failText", null);
         effects(node.get("onSuccess"), true, "onSuccess");
         effects(node.get("onFail"), true, "onFail");
     }

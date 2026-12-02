@@ -222,7 +222,19 @@ class EventFlowIntegrationTest {
     void adminTierAndSourcePersistAndInvalidEnumsAreRejected() {
         var definition = definitions.turningPoints().getFirst();
         var data = (tools.jackson.databind.node.ObjectNode) definition.data().deepCopy();
-        data.put("tier", "MINOR"); data.put("source", "DATA");
+        data.put("source", "DATA");
+        assertInvalidDefinition("tier:", () -> validator.turningPoint(data));
+        data.put("tier", "MINOR");
+        assertInvalidDefinition("conditionExpr:", () -> validator.turningPoint(data));
+        data.set("conditionExpr", json.readTree("""
+                {"all":[{"not":{"var":"area.salesChangePct","op":">","value":0}}]}
+                """));
+        data.put("description", "{area.quarterLabel} {area.salesChangePct}%");
+        var firstOption = (tools.jackson.databind.node.ObjectNode) data.get("options").get(0);
+        String successText = firstOption.get("successText").asString();
+        firstOption.put("successText", "{area.openings}곳");
+        assertInvalidDefinition("options[0].successText:", () -> validator.turningPoint(data));
+        firstOption.put("successText", successText);
         validator.turningPoint(data);
         definitions.update(EventDefinitionRepository.Kind.TURNING_POINT, definition.id(), data);
         var saved = definitions.raw(EventDefinitionRepository.Kind.TURNING_POINT, definition.id());
@@ -230,6 +242,22 @@ class EventFlowIntegrationTest {
         assertEquals("DATA", saved.data().get("source").asString());
         data.put("tier", "INVALID");
         org.junit.jupiter.api.Assertions.assertThrows(GameException.class, () -> validator.turningPoint(data));
+    }
+
+    @Test
+    void reactionAndMomentCannotUseDataTokens() {
+        var reaction = (tools.jackson.databind.node.ObjectNode) definitions.reactions().getFirst().data().deepCopy();
+        reaction.put("text", "자료: {area.quarterLabel}");
+        assertInvalidDefinition("text:", () -> validator.reaction(reaction));
+        var moment = (tools.jackson.databind.node.ObjectNode) definitions.moments().getFirst().data().deepCopy();
+        moment.put("successText", "매출 {area.salesChangePct}%");
+        assertInvalidDefinition("successText:", () -> validator.moment(moment));
+    }
+
+    private void assertInvalidDefinition(String path, Runnable validation) {
+        var error = org.junit.jupiter.api.Assertions.assertThrows(GameException.class, validation::run);
+        assertEquals("INVALID_EXPRESSION", error.code);
+        assertTrue(error.getMessage().startsWith(path), error.getMessage());
     }
 
     private int shopCount(long id) {

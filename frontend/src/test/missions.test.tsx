@@ -6,7 +6,7 @@ import { MissionProgress } from '../pages/GamePage';
 import { TurningPointCard } from '../components/GameMilestones';
 import { ResultCard } from '../components/ResultCard';
 import { api } from '../api/client';
-import { mockRequest, sampleResult, missions } from '../api/mock';
+import { mockRequest, sampleResult, missions, areas } from '../api/mock';
 import type { GameState } from '../api/types';
 afterEach(() => {
   cleanup();
@@ -122,7 +122,7 @@ it('4분기 연속 흑자 달성이 결산과 매각 요약·랭킹에 유지된
   }
   if (g.pendingTurningPoint) g = (await api.choose(g.gameId, 2)).game;
   g = await api.sell(g.gameId, g.version);
-  expect((await api.summary(g.gameId)).mission.achieved).toBe(true);
+  expect((await api.summary(g.gameId)).mission?.achieved).toBe(true);
   expect((await api.rankings()).entries.find((e) => e.gameId === g.gameId)?.missionAchieved).toBe(
     true,
   );
@@ -145,7 +145,7 @@ it('시작 목표의 금액과 순위 누락값을 장부 형식으로 표시한
     ...base,
     missionCode: 'AREA_TOP3',
   });
-  expect(rank.mission.progress.label).toBe('순위 없음 / 5위 이내');
+  expect(rank.mission.progress).toMatchObject({ target: 5, label: '순위 없음 / 5위 이내' });
   profit.mission.progress.label = '1,383만 원 / 1억 원';
   const { container } = render(<MissionProgress mission={profit.mission} />);
   expect(screen.getByText('목표 · 누적 순이익 1억')).toBeInTheDocument();
@@ -187,5 +187,39 @@ it('12분기 생존 달성과 DATA 사건 두 종류의 대응 선택지를 제�
     expect(response.result.missionEvent?.code ?? null).toBe(i === 11 ? 'SURVIVE_3Y' : null);
   }
   expect(dataTitles.size).toBe(2);
-  expect(g.mission.achieved).toBe(true);
+  expect(g.mission?.achieved).toBe(true);
+});
+
+it('창업 직후 2호점 목표는 1곳이며 사건은 첫 결산 뒤에만 열린다', async () => {
+  let g = await mockRequest<GameState>('/games', 'POST', {
+    ownerName: '연습',
+    background: 'LOCAL',
+    candidateId: 'c1',
+    candidateSeed: 123,
+    focusStats: [],
+    missionCode: 'SECOND_SHOP',
+  });
+  const area = areas[0];
+  g = await api.shop(g.gameId, {
+    areaCode: area.areaCode,
+    serviceCode: 'CS100010',
+    lng: 127,
+    lat: 37.5,
+    shopName: '테스트 가게',
+  });
+  expect(g.mission.progress).toMatchObject({ current: 1, target: 2, label: '1 / 2곳' });
+  expect(g.pendingTurningPoint).toBe(false);
+  expect(await api.turningPoint(g.gameId)).toBeNull();
+  await api.decision(g, {
+    priceLevel: 'NORMAL',
+    openHours: 10,
+    staff: 2,
+    marketingBudget: 0,
+    ownerActivity: 'REST',
+  });
+  const settled = await mockRequest<{ game: GameState }>(`/games/${g.gameId}/advance`, 'POST', {
+    expectedVersion: g.version,
+  });
+  expect(settled.game.pendingTurningPoint).toBe(true);
+  expect(await api.turningPoint(g.gameId)).not.toBeNull();
 });

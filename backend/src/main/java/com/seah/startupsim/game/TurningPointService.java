@@ -84,6 +84,9 @@ public class TurningPointService {
         JsonNode applied = success ? option.successEffects() : option.failEffects();
         var parsed = validator.effects(applied, false, "snapshot.effects");
         var appliedViews = effects.apply(gameId, pending.turn(), "TURNING_POINT", pending.id(), parsed);
+        if (parsed.stream().anyMatch(EventDsl.ShopCount.class::isInstance)) {
+            MissionRepository.evaluate(games.jdbc(), gameId, pending.turn());
+        }
         String text = success ? option.successText() : option.failText();
         games.jdbc().update("""
                 UPDATE game_turning_points SET chosen_option_id = ?, success = ?, applied_effects = ?::jsonb,

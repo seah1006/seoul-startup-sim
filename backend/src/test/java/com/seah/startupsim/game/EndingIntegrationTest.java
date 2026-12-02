@@ -54,6 +54,7 @@ class EndingIntegrationTest {
     @Autowired GameRepository repository;
     @Autowired AdvanceService advance;
     @Autowired EndingService sell;
+    @Autowired TurningPointService points;
     @Autowired WebApplicationContext context;
     @Autowired tools.jackson.databind.ObjectMapper json;
     long user;
@@ -86,9 +87,11 @@ class EndingIntegrationTest {
         }
     }
 
-    long game() {
+    long game() { return game(null); }
+
+    long game(String missionCode) {
         long id = games.create(user, new GameTypes.Create("김사장", GameTypes.Background.OFFICE_WORKER,
-                "c1", 123, List.of("service"), "20231")).gameId();
+                "c1", 123, List.of("service"), "20231", missionCode)).gameId();
         games.shop(id, user, new GameTypes.Shop("A", "CS100010", 127, 38, "가상 가게"));
         return id;
     }
@@ -143,6 +146,73 @@ class EndingIntegrationTest {
         assertEquals("CLOSED", ended.game().endingType());
         assertEquals(1, records(id));
         assertEquals("CLOSED", jdbc.queryForObject("SELECT ending_type FROM game_records WHERE game_id = ?", String.class, id));
+    }
+
+    @Test
+    void missionsHttpContractAndInvalidCode() throws Exception {
+        var mvc = MockMvcBuilders.webAppContextSetup(context).apply(SecurityMockMvcConfigurers.springSecurity()).build();
+        var response = mvc.perform(get("/api/missions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[2].targetLabel").value("5위 이내"))
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(json.valueToTree(Mission.definitions()), json.readTree(response));
+        mvc.perform(post("/api/games").header("X-Guest-Token", token).contentType("application/json").content("""
+                {"ownerName":"목표 확인","background":"OFFICE_WORKER","candidateId":"c1","candidateSeed":123,
+                 "focusStats":["service"],"startQuarter":"20231","missionCode":"UNKNOWN"}
+                """))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    @Test
+    void openingSecondShopCountsBeforeImmediateSale() {
+        long id = game("SECOND_SHOP");
+        playQuarters(id, 4);
+        var chosen = openSecondShop(id);
+        assertTrue(chosen.game().mission().achieved());
+        assertEquals(3, chosen.game().mission().achievedTurn());
+        sell.sell(id, user, "branch-sale", chosen.game().version());
+        assertRecordedSecondShop(id, "SOLD");
+    }
+
+    @Test
+    void branchAchievementSurvivesClosure() {
+        long id = game("SECOND_SHOP");
+        playQuarters(id, 4);
+        openSecondShop(id);
+        jdbc.update("UPDATE games SET cash = -100000000000 WHERE id = ?", id);
+        next(id, "branch-closed-1");
+        next(id, "branch-closed-2");
+        assertRecordedSecondShop(id, "CLOSED");
+    }
+
+    private TurningPointService.Chosen openSecondShop(long id) {
+        long definition = jdbc.queryForObject("""
+                INSERT INTO turning_points (code, title, base_probability, min_turn)
+                VALUES ('SECOND_BRANCH', '2호점', 1, 0) RETURNING id
+                """, Long.class);
+        long option = jdbc.queryForObject("""
+                INSERT INTO turning_point_options
+                    (turning_point_id, order_no, label, success_formula, on_success, on_fail, success_text, fail_text)
+                VALUES (?, 1, '오픈', '{"base":1,"min":1,"max":1}', '[{"type":"SHOP_COUNT","delta":1}]', '[]', '열었습니다.', '-')
+                RETURNING id
+                """, Long.class, definition);
+        jdbc.update("""
+                INSERT INTO game_turning_points (game_id, turn, turning_point_id, definition_rev, payload)
+                VALUES (?, 3, ?, 1, ?::jsonb)
+                """, id, definition, """
+                {"code":"SECOND_BRANCH","title":"2호점","description":"2호점을 엽니다.","options":[
+                  {"optionId":%d,"orderNo":1,"label":"오픈","probability":1,"successRatePct":100,"onSuccess":"매장 수 +1",
+                   "onFail":"변화 없음","successEffects":[{"type":"SHOP_COUNT","delta":1}],"failEffects":[],
+                   "successText":"열었습니다.","failText":"-"}]}
+                """.formatted(option));
+        return points.choose(id, user, "open-branch", option);
+    }
+
+    private void assertRecordedSecondShop(long id, String endingType) {
+        var record = jdbc.queryForMap("SELECT * FROM game_records WHERE game_id = ?", id);
+        assertEquals(endingType, record.get("ending_type"));
+        assertEquals("SECOND_SHOP", record.get("mission_code"));
+        assertEquals(true, record.get("mission_achieved"));
+        assertEquals(3, record.get("mission_achieved_turn"));
     }
 
     void playQuarters(long id, int count) {

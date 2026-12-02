@@ -27,7 +27,7 @@ export const missions: Mission[] = [
   {
     code: 'PROFIT_100M',
     title: '누적 순이익 1억',
-    description: '누적 순이익 1억 원을 모으세요.',
+    description: '누적 순이익 1억 원을 달성하세요.',
     targetLabel: '1억 원',
   },
   {
@@ -39,14 +39,14 @@ export const missions: Mission[] = [
   {
     code: 'BLACK_4',
     title: '4분기 연속 흑자',
-    description: '4분기 연속 순이익을 남기세요.',
+    description: '4분기 연속으로 순이익을 남기세요.',
     targetLabel: '4분기 연속',
   },
   {
     code: 'SECOND_SHOP',
     title: '2호점 열기',
-    description: '두 번째 매장을 여세요.',
-    targetLabel: '2개 매장',
+    description: '매장을 2곳 이상으로 늘리세요.',
+    targetLabel: '2곳',
   },
 ];
 function missionLabel(code: MissionState['code'], current: number | null): string {
@@ -54,13 +54,13 @@ function missionLabel(code: MissionState['code'], current: number | null): strin
     case 'PROFIT_100M':
       return money(current ?? 0) + ' / 1억 원';
     case 'AREA_TOP3':
-      return (current ? current + '위' : '순위 없음') + ' / 5위 이내';
+      return (current !== null ? current + '위' : '순위 없음') + ' / 5위 이내';
     case 'SURVIVE_3Y':
-      return (current ?? 0) + '분기 / 12분기';
+      return (current ?? 0) + ' / 12분기';
     case 'BLACK_4':
-      return (current ?? 0) + '분기 / 4분기 연속';
+      return (current ?? 0) + ' / 4분기';
     case 'SECOND_SHOP':
-      return (current ?? 0) + '개 / 2개 매장';
+      return (current ?? 0) + ' / 2곳';
   }
 }
 function mockPoint(turn: number): TurningPoint {
@@ -106,6 +106,7 @@ function initialMission(code = 'SURVIVE_3Y'): MissionState {
       code: 'VALIDATION_FAILED',
     });
   const index = missions.indexOf(definition);
+  const current = index === 2 ? null : index === 4 ? 1 : 0;
   return {
     code: definition.code,
     title: definition.title,
@@ -113,10 +114,10 @@ function initialMission(code = 'SURVIVE_3Y'): MissionState {
     achieved: false,
     achievedTurn: null,
     progress: {
-      current: index === 2 ? null : 0,
-      target: [12, 100000000, 3, 4, 2][index],
+      current,
+      target: [12, 100000000, 5, 4, 2][index],
       unit: (['QUARTER', 'KRW', 'RANK', 'STREAK', 'SHOP'] as const)[index],
-      label: missionLabel(definition.code, index === 2 ? null : 0),
+      label: missionLabel(definition.code, current),
     },
   };
 }
@@ -610,7 +611,6 @@ export async function mockRequest<T>(
             serviceName: industries.find((i) => i.serviceCode === b.serviceCode)?.name || '외식',
             rivalCount: 3,
           };
-          row.game.pendingTurningPoint = true;
           row.game.version++;
           result = row.game;
         },
@@ -703,7 +703,9 @@ export async function mockRequest<T>(
           mission.progress.label = missionLabel(mission.code, current);
           if (
             !mission.achieved &&
-            (mission.code === 'AREA_TOP3' ? current <= 5 : current >= mission.progress.target)
+            (mission.code === 'AREA_TOP3'
+              ? current > 0 && current <= mission.progress.target
+              : current >= mission.progress.target)
           ) {
             mission.achieved = true;
             mission.achievedTurn = r.turn;
