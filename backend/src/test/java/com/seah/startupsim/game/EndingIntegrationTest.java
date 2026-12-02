@@ -189,12 +189,14 @@ class EndingIntegrationTest {
                 INSERT INTO turning_points (code, title, base_probability, min_turn)
                 VALUES ('SECOND_BRANCH', '2호점', 1, 0) RETURNING id
                 """, Long.class);
-        long option = jdbc.queryForObject("""
+        jdbc.update("""
                 INSERT INTO turning_point_options
                     (turning_point_id, order_no, label, success_formula, on_success, on_fail, success_text, fail_text)
-                VALUES (?, 1, '오픈', '{"base":1,"min":1,"max":1}', '[{"type":"SHOP_COUNT","delta":1}]', '[]', '열었습니다.', '-')
-                RETURNING id
-                """, Long.class, definition);
+                VALUES (?, 1, '오픈', '{"base":1,"min":1,"max":1}', '[{"type":"SHOP_COUNT","delta":1}]', '[]', '열었습니다.', '-'),
+                       (?, 2, '유지', '{"base":1,"min":1,"max":1}', '[]', '[]', '유지했습니다.', '-')
+                """, definition, definition);
+        long option = jdbc.queryForObject("SELECT id FROM turning_point_options WHERE turning_point_id = ? AND order_no = 1",
+                Long.class, definition);
         jdbc.update("""
                 INSERT INTO game_turning_points (game_id, turn, turning_point_id, definition_rev, payload)
                 VALUES (?, 3, ?, 1, ?::jsonb)
