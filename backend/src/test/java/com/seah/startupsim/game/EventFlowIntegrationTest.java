@@ -149,7 +149,8 @@ class EventFlowIntegrationTest {
         Long definitionId = jdbc.queryForObject("SELECT min(id) FROM turning_points", Long.class);
         jdbc.update("UPDATE turning_points SET enabled = (id = ?)", definitionId);
         jdbc.update("""
-                UPDATE turning_points SET tier = 'MINOR', source = 'DATA', condition_expr = '{}', min_turn = 0,
+                UPDATE turning_points SET tier = 'MINOR', source = 'DATA', min_turn = 0,
+                    condition_expr = '{"var":"area.openings","op":">=","value":1}'::jsonb,
                     base_probability = 1, prob_min = 0, prob_max = 1,
                     description = '{area.quarterLabel} 같은 업종 개업 {area.openings}곳'
                 WHERE id = ?

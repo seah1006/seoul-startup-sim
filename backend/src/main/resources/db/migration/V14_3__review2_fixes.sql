@@ -1,6 +1,6 @@
 -- Keep the displayed story consistent with the scaled cash effects.
 UPDATE turning_points
-SET description = '단골손님이 요즘 일이 끊겨 사정이 어렵다며 한 달만 외상을 부탁합니다.'
+SET description = '단골손님이 요즘 일이 끊겼다며 한 달만 외상을 부탁합니다. 당장은 돈이 없지만 일자리를 구하면 다음 달에 갚겠다고 합니다.'
 WHERE code = 'MI_CREDIT_TAB';
 
 UPDATE turning_point_options o
