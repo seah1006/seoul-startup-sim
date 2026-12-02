@@ -1,4 +1,4 @@
-# API 계약 v1.2 (프론트엔드 ↔ 백엔드)
+# API 계약 v1.3 (프론트엔드 ↔ 백엔드)
 
 > 프론트엔드와 백엔드가 동시에 개발할 수 있도록 먼저 정한 계약입니다. 바꿀 때는 이 문서를 먼저 고치고 커밋합니다.
 > 기준 설계: `docs/DESIGN.md` 2~8장, 12장.
@@ -430,3 +430,5 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - 엔딩 요약 `mission`: `{ "code", "title", "achieved", "achievedTurn" }`.
 - 랭킹 `entries[]`에 `missionCode`, `missionTitle`, `missionAchieved`를 추가한다. **랭킹 정렬 및 동순위 산식은 변경하지 않는다.**
 - 공개 공유 페이지에는 `목표: {title} · 달성/미달성`을 표시한다. 기록 시점 목표·달성 여부·달성 분기를 보존한다.
+- 목표 개편 이전에 종료된 기록은 엔딩 요약의 `mission`과 랭킹의 `missionCode`, `missionTitle`이 null이다. 이때 `missionAchieved: false`는 판정 결과가 아니므로 랭킹·공유·엔딩에서는 미달성을 표시하지 않는다.
+- 사건 선택으로 매장 수가 늘어 목표를 달성하면 선택 응답의 `game.mission`에 즉시 반영한다. `achievedTurn`은 사건이 발생한 0 기반 정산 분기다.
