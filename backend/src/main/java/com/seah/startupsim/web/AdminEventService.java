@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** 관리자 저장은 부팅·사용 시와 같은 검증기를 통과해야 하며 통과하지 못하면 아무것도 저장하지 않는다. */
 @Service
@@ -67,7 +68,7 @@ public class AdminEventService {
 
     @Transactional
     public void save(Kind kind, long id, String text) {
-        existing(kind, id);
+        var current = existing(kind, id);
         JsonNode data;
         try {
             data = json.readTree(text);
@@ -79,11 +80,17 @@ public class AdminEventService {
         }
         try {
             switch (kind) {
-                case TURNING_POINT -> validator.turningPoint(data);
+                case TURNING_POINT -> {
+                    var point = (ObjectNode) data;
+                    for (String field : List.of("tier", "source")) {
+                        if (!point.has(field)) point.set(field, current.data().get(field));
+                    }
+                    validator.turningPoint(point);
+                }
                 case REACTION -> validator.reaction(data);
                 case MOMENT -> validator.moment(data);
             }
-            definitions.update(kind, id, data);
+            definitions.update(kind, current, data);
         } catch (com.seah.startupsim.game.GameException exception) {
             throw new InvalidDefinition(exception.getMessage());
         }

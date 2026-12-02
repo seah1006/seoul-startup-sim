@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { money } from '../components/ResultCard';
 import { TurningPointCard, EndingScreen } from '../components/GameMilestones';
-import { rankingDates } from '../components/Rankings';
+import { rankingDates, RankingsScreen } from '../components/Rankings';
 import { api } from '../api/client';
-import { mockRequest } from '../api/mock';
+import { legacyRecord, mockRequest } from '../api/mock';
 import type { GameState, TurningPointResult } from '../api/types';
 afterEach(() => {
   cleanup();
@@ -111,6 +111,36 @@ it('엔딩 요약과 새 창업을 표시한다', async () => {
     screen.getByText((_, el) => el?.tagName === 'STRONG' && el.textContent === '1억 원'),
   ).toBeInTheDocument();
   expect(screen.getByRole('link', { name: '새 창업' })).toHaveAttribute('href', '/new');
+});
+it('개편 전 기록은 랭킹에서 목표 없음으로 표시한다', async () => {
+  render(
+    <MemoryRouter>
+      <RankingsScreen />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole('row', { name: new RegExp(legacyRecord.shopName) });
+  expect(within(row).getByText('목표 없음')).toBeInTheDocument();
+  expect(within(row).queryByText('미달성')).not.toBeInTheDocument();
+});
+it('개편 전 기록의 엔딩 요약은 목표 줄을 숨긴다', async () => {
+  const g = await game();
+  render(
+    <MemoryRouter>
+      <EndingScreen
+        game={{
+          ...g,
+          gameId: legacyRecord.gameId,
+          status: 'ENDED',
+          endingType: legacyRecord.endingType,
+        }}
+      />
+    </MemoryRouter>,
+  );
+  expect(
+    await screen.findByText(`${legacyRecord.ownerName} 사장님의 ${legacyRecord.shopName}`),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('미달성')).not.toBeInTheDocument();
+  expect(screen.queryByText(/목표/)).not.toBeInTheDocument();
 });
 it('날짜는 KST 오늘부터 7일이다', () => {
   expect(rankingDates(new Date('2026-11-18T16:00:00Z'))).toEqual([

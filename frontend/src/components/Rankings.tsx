@@ -51,11 +51,17 @@ function RankingTable({ data }: { data: Rankings }) {
                 <NumericText value={money(e.totalProfit)} />
               </td>
               <td className="rk-mission">
-                <NumericText value={e.missionTitle || '3년 버티기'} />
-                <br />
-                <small className={e.missionAchieved ? 'mission-seal' : ''}>
-                  {e.missionAchieved ? '달성' : '미달성'}
-                </small>
+                {e.missionTitle ? (
+                  <>
+                    <NumericText value={e.missionTitle} />
+                    <br />
+                    <small className={e.missionAchieved ? 'mission-seal' : ''}>
+                      {e.missionAchieved ? '달성' : '미달성'}
+                    </small>
+                  </>
+                ) : (
+                  '목표 없음'
+                )}
               </td>
             </tr>
           ))}

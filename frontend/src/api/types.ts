@@ -172,7 +172,7 @@ export interface TurningPointResult {
   game: GameState;
 }
 export interface GameSummary {
-  mission: Pick<MissionState, 'code' | 'title' | 'achieved' | 'achievedTurn'>;
+  mission: Pick<MissionState, 'code' | 'title' | 'achieved' | 'achievedTurn'> | null;
   gameId: number;
   endingType: NonNullable<GameState['endingType']>;
   ownerName: string;
@@ -187,8 +187,8 @@ export interface GameSummary {
 }
 export type RankingKind = 'ALL' | 'INDUSTRY' | 'AREA';
 export interface RankingEntry {
-  missionCode: MissionCode;
-  missionTitle: string;
+  missionCode: MissionCode | null;
+  missionTitle: string | null;
   missionAchieved: boolean;
   gameId: number;
   rank: number;

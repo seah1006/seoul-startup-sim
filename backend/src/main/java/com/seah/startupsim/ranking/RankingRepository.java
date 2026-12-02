@@ -36,7 +36,7 @@ public class RankingRepository {
                 row.getLong("game_id"), row.getString("nickname"), row.getString("owner_name"),
                 row.getString("shop_name"), row.getString("area_name"), row.getString("service_name"),
                 row.getString("ending_type"), row.getInt("survived_quarters"), row.getLong("total_profit"), row.getString("mission_code"),
-                com.seah.startupsim.game.Mission.parse(row.getString("mission_code")).title, row.getBoolean("mission_achieved")),
+                com.seah.startupsim.game.Mission.recordedTitle(row.getString("mission_code")), row.getBoolean("mission_achieved")),
                 Date.valueOf(date), kind.name(), key, limit);
     }
 

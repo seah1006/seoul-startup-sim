@@ -1,6 +1,7 @@
 package com.seah.startupsim.game;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,18 +39,80 @@ class MinorEventContentTest {
     private static final EventEngine ENGINE = new EventEngine(null, null, VALIDATOR, null, null, null, JSON);
     private static List<EventDefinitionRepository.Definition> minors;
     private static int minorRows;
+    private static JdbcTemplate jdbc;
 
     @BeforeAll
     static void migrate() {
-        Flyway.configure().dataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword())
-                .locations("classpath:db/migration").load().migrate();
-        var jdbc = new JdbcTemplate(new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword()));
+        var flyway = Flyway.configure().dataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword())
+                .locations("classpath:db/migration");
+        flyway.target("13").load().migrate();
+        jdbc = new JdbcTemplate(new DriverManagerDataSource(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword()));
+        seedLegacyRecord();
+        flyway.target("14.2").load().migrate();
+        seedPostV14Records();
+        flyway.target(org.flywaydb.core.api.MigrationVersion.LATEST).load().migrate();
         minorRows = jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MINOR'", Integer.class);
         // 저장소는 검증기를 통과한 정의만 돌려준다. 하나라도 빠지면 아래 개수 비교가 실패한다.
         minors = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).turningPoints().stream()
                 .filter(point -> EventEngine.tier(point).equals("MINOR")).toList();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MAJOR'", Integer.class))
                 .isEqualTo(12);
+    }
+
+    private static void seedLegacyRecord() {
+        long user = jdbc.queryForObject("INSERT INTO users (nickname) VALUES ('테스트') RETURNING id", Long.class);
+        jdbc.update("""
+                INSERT INTO games (id, user_id, seed, start_quarter, last_quarter, cash, initial_capital, settings)
+                VALUES (1001, ?, 1, '20231', '20231', 0, 1, '{}'),
+                       (1002, ?, 1, '20231', '20231', 0, 1, '{}'),
+                       (1003, ?, 1, '20231', '20231', 0, 1, '{"event.minor.enabled":false}')
+                """, user, user, user);
+        seedRecord(1001, "2000-01-01");
+    }
+
+    private static void seedPostV14Records() {
+        seedRecord(1002, "2100-01-01");
+        seedRecord(1003, "2000-01-01"); // 설정 스냅샷은 비활성 값도 키 존재로 구분한다.
+        jdbc.update("UPDATE game_records SET mission_code = 'SECOND_SHOP', mission_achieved = true, mission_achieved_turn = 3 WHERE game_id = 1003");
+    }
+
+    private static void seedRecord(long id, String endedAt) {
+        jdbc.update("""
+                INSERT INTO game_records (game_id, user_id, nickname, ending_type, survived_quarters, total_profit,
+                    best_quarter_profit, shop_count, area_code, area_name, service_code, service_name, shop_name,
+                    owner_name, ended_at, ranking_date)
+                SELECT id, user_id, '테스트', 'CLOSED', 1, 0, 0, 1, 'A', '상권', 'CS100010', '업종', '가게', '사장', ?::date, ?::date
+                FROM games WHERE id = ?
+                """, endedAt, endedAt, id);
+    }
+
+    @Test
+    void upgradesOnlyRecordsEndedBeforeMissions() {
+        assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1001", String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1002", String.class)).isEqualTo("SURVIVE_3Y");
+        assertThat(jdbc.queryForObject("SELECT mission_code FROM game_records WHERE game_id = 1003", String.class)).isEqualTo("SECOND_SHOP");
+    }
+
+    @Test
+    void everyStorySeedPassesValidator() {
+        var rows = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).raw(EventDefinitionRepository.Kind.TURNING_POINT)
+                .stream().filter(row -> row.data().get("source").asString().equals("STORY")).toList();
+        assertThat(rows).isNotEmpty();
+        rows.forEach(row -> VALIDATOR.turningPoint(row.data()));
+    }
+
+    @Test
+    void storyRejectsDataTokensInEveryTextField() {
+        var raw = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).raw(EventDefinitionRepository.Kind.TURNING_POINT);
+        var story = raw.stream().filter(row -> row.code().equals("RENT_HIKE")).findFirst().orElseThrow().data();
+        for (String field : List.of("title", "description", "label", "successText", "failText")) {
+            var node = (tools.jackson.databind.node.ObjectNode) story.deepCopy();
+            boolean topLevel = field.equals("title") || field.equals("description");
+            var target = topLevel ? node : (tools.jackson.databind.node.ObjectNode) node.get("options").get(0);
+            target.put(field, topLevel ? "{area.quarterLabel}" : "{area.openings}");
+            assertThatThrownBy(() -> VALIDATOR.turningPoint(node)).isInstanceOf(GameException.class)
+                    .hasMessageStartingWith((topLevel ? "" : "options[0].") + field + ":");
+        }
     }
 
     @Test
@@ -69,7 +132,7 @@ class MinorEventContentTest {
         assertThat(data).allMatch(point -> point.code().startsWith("MD_"));
         assertThat(story.size() - followUps.size()).isGreaterThanOrEqualTo(24);
         assertThat(followUps).hasSizeGreaterThanOrEqualTo(6);
-        assertThat(data).hasSizeGreaterThanOrEqualTo(8);
+        assertThat(data).hasSize(9);
 
         Map<String, Set<String>> setters = new HashMap<>();
         for (var point : minors) {
@@ -92,6 +155,25 @@ class MinorEventContentTest {
             assertThat(point.data().get("maxFires").intValue()).as(point.code()).isEqualTo(1);
             assertThat(point.data().get("priority").intValue()).as(point.code()).isGreaterThan(50);
         }
+    }
+
+    @Test
+    void reviewFixesKeepCreditCopyInSyncAndChargeForTwoSafeOptions() {
+        var credit = minor("MI_CREDIT_TAB").data();
+        assertThat(credit.get("description").asString()).doesNotContain("80만");
+        assertThat(credit.get("options").get(0).get("onSuccess").get(0).get("amount").longValue()).isEqualTo(-200_000);
+        assertThat(credit.get("options").get(1).get("onSuccess").get(0).get("amount").longValue()).isEqualTo(-125_000);
+        assertThat(credit.get("options").get(1).get("label").asString()).doesNotContain("절반");
+        var dinner = minor("MI_OFFICE_DINNER").data().get("options").get(2);
+        var traffic = minor("MD_FOOT_TRAFFIC_DOWN").data().get("options").get(1);
+        assertThat(VALIDATOR.effects(dinner.get("onSuccess"), false, "onSuccess"))
+                .contains(new EventDsl.Stat("network", -1), new EventDsl.Stat("stamina", 1));
+        assertThat(VALIDATOR.effects(traffic.get("onSuccess"), false, "onSuccess"))
+                .contains(new EventDsl.Cash(-125_000, "단골 서비스 준비비"), new EventDsl.Stat("service", 1));
+    }
+
+    private static EventDefinitionRepository.Definition minor(String code) {
+        return minors.stream().filter(point -> point.code().equals(code)).findFirst().orElseThrow();
     }
 
     @Test

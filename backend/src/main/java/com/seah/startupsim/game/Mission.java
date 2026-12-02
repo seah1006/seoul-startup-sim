@@ -27,6 +27,9 @@ public enum Mission {
         if (code == null) return SURVIVE_3Y;
         try { return valueOf(code); } catch (IllegalArgumentException error) { throw GameException.invalid("목표 코드를 확인해 주세요."); }
     }
+    public static String recordedTitle(String code) {
+        return code == null ? null : parse(code).title;
+    }
     public static List<Definition> definitions() {
         return java.util.Arrays.stream(values()).map(m -> new Definition(m.name(), m.title, m.description, m.targetLabel)).toList();
     }

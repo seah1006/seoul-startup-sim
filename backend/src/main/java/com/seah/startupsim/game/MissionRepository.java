@@ -3,7 +3,7 @@ package com.seah.startupsim.game;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** 결산 행 저장 후 같은 트랜잭션에서 판정한다. 0 기반 결산 turn을 achievedTurn에도 그대로 저장한다. */
+/** 결산 또는 매장 수 변경 후 같은 트랜잭션에서 판정한다. 0 기반 결산 turn을 achievedTurn에도 그대로 저장한다. */
 public final class MissionRepository {
     private MissionRepository() {}
     public static Mission.State state(JdbcTemplate jdbc, long id) {
@@ -33,6 +33,7 @@ public final class MissionRepository {
         return changed == 0 ? null : new Mission.Event(state.code(), state.title(), "목표 달성! " + state.title() + "에 성공했습니다.");
     }
     public static Mission.Ending ending(String code, boolean achieved, Integer turn) {
+        if (code == null) return null;
         var mission = Mission.parse(code);
         return new Mission.Ending(mission.name(), mission.title, achieved, turn);
     }

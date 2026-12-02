@@ -27,7 +27,7 @@ public class ShareRepository {
                 row.getString("ending_type"), row.getString("nickname"), row.getString("owner_name"),
                 row.getString("shop_name"), row.getString("area_name"), row.getString("service_name"),
                 row.getInt("survived_quarters"), row.getLong("total_profit"), row.getLong("best_quarter_profit"),
-                row.getInt("shop_count"), com.seah.startupsim.game.Mission.parse(row.getString("mission_code")).title,
+                row.getInt("shop_count"), com.seah.startupsim.game.Mission.recordedTitle(row.getString("mission_code")),
                 row.getBoolean("mission_achieved")), gameId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
