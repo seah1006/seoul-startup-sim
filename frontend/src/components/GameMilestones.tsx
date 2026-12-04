@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, useMock } from '../api/client';
 import type { GameState, GameSummary, TurningPoint, TurningPointResult } from '../api/types';
-import { money } from './ResultCard';
+import { money, MissionBanner } from './ResultCard';
 export function TurningPointCard({
   game,
   onGame,
@@ -69,6 +69,7 @@ export function TurningPointCard({
               </span>
             ))}
           </div>
+          {result.missionEvent && <MissionBanner event={result.missionEvent} />}
           <button className="primary" onClick={() => onGame(result.game)}>
             운영 계획으로
           </button>
@@ -207,7 +208,73 @@ export function EndingScreen({ game }: { game: GameState }) {
               </strong>
             </div>
           </div>
+          {summary.challenge && summary.challengeComparison && (
+            <section className="challenge-comparison">
+              <h3>원본 vs 나</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">기록</th>
+                    <th scope="col">원본</th>
+                    <th scope="col">나</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">생존</th>
+                    <td>
+                      <NumericText value={summary.challenge.survivedQuarters} />
+                      분기
+                    </td>
+                    <td>
+                      <NumericText value={summary.challengeComparison.survivedQuarters} />
+                      분기
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">누적 순이익</th>
+                    <td>
+                      <NumericText value={money(summary.challenge.totalProfit)} />
+                    </td>
+                    <td>
+                      <NumericText value={money(summary.challengeComparison.totalProfit)} />
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">최고 분기 순이익</th>
+                    <td>
+                      <NumericText value={money(summary.challenge.bestQuarterProfit)} />
+                    </td>
+                    <td>
+                      <NumericText value={money(summary.bestQuarterProfit)} />
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">매장 수</th>
+                    <td>
+                      <NumericText value={summary.challenge.shopCount} />곳
+                    </td>
+                    <td>
+                      <NumericText value={summary.shopCount} />곳
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <p className="mission-seal">
+                {
+                  { WIN: '이겼어요', LOSS: '졌어요', TIE: '비겼어요' }[
+                    summary.challengeComparison.result
+                  ]
+                }
+              </p>
+            </section>
+          )}
           <div className="choices">
+            {summary.challengeable && (
+              <Link className="button primary" to={`/challenge/${summary.gameId}`}>
+                같은 조건으로 도전
+              </Link>
+            )}
             <button onClick={() => void share()}>공유하기</button>
             {useMock ? (
               <p>공유 페이지는 서버 연결 시 열려요</p>

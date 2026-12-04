@@ -45,14 +45,14 @@ public class GameRepository {
     Game game(long id, long user, boolean lock) {
         var games = jdbc.query("""
                 SELECT id, user_id, seed, start_quarter, last_quarter, current_turn, status,
-                       ending_type, version, cash, initial_capital, negative_quarters, settings::text
+                       ending_type, version, cash, initial_capital, negative_quarters, settings::text, challenge_of
                 FROM games WHERE id = ?
                 """ + (lock ? " FOR UPDATE" : ""), (row, index) -> new Game(row.getLong("id"),
                 row.getLong("user_id"), row.getLong("seed"), row.getString("start_quarter"),
                 row.getString("last_quarter"), row.getInt("current_turn"), row.getString("status"),
                 row.getString("ending_type"), row.getLong("version"), row.getLong("cash"),
                 row.getLong("initial_capital"), row.getInt("negative_quarters"),
-                settings(row.getString("settings"))), id);
+                settings(row.getString("settings")), (Long) row.getObject("challenge_of")), id);
         if (games.isEmpty()) {
             throw new GameException(404, "NOT_FOUND", "게임을 찾을 수 없습니다.");
         }
@@ -107,9 +107,10 @@ public class GameRepository {
         boolean pending = Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT count(*) = 0 FROM turn_decisions WHERE game_id = ? AND turn = ?
                 """, Boolean.class, id, game.currentTurn()));
+        var source = game.challengeOf() == null ? null : ChallengeRecord.required(jdbc, game.challengeOf());
         return new State(id, game.version(), game.status(), game.endingType(), game.currentTurn(),
                 game.startQuarter(), game.lastQuarter(), quarter(game.startQuarter(), game.currentTurn()),
-                game.cash(), owner(id), shopState, pending, pendingTurningPoint(id), MissionRepository.state(jdbc, id));
+                game.cash(), owner(id), shopState, pending, pendingTurningPoint(id), MissionRepository.state(jdbc, id), source == null ? null : source.challenge());
     }
 
     public boolean pendingTurningPoint(long id) {

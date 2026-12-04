@@ -21,7 +21,7 @@ public class TurningPointService {
     public record OptionView(long optionId, String label, int successRatePct, String onSuccess, String onFail) {}
     public record View(long gameTurningPointId, String code, String title, String description, List<OptionView> options,
             String tier, String source, String dataNote) {}
-    public record Chosen(boolean success, String resultText, List<EventEffectService.EffectView> effects, GameResponses.State game) {}
+    public record Chosen(boolean success, String resultText, List<EventEffectService.EffectView> effects, GameResponses.State game, Mission.Event missionEvent) {}
 
     private final GameRepository games;
     private final TurnRepository turns;
@@ -84,16 +84,15 @@ public class TurningPointService {
         JsonNode applied = success ? option.successEffects() : option.failEffects();
         var parsed = validator.effects(applied, false, "snapshot.effects");
         var appliedViews = effects.apply(gameId, pending.turn(), "TURNING_POINT", pending.id(), parsed);
-        if (parsed.stream().anyMatch(EventDsl.ShopCount.class::isInstance)) {
-            MissionRepository.evaluate(games.jdbc(), gameId, pending.turn());
-        }
+        Mission.Event missionEvent = parsed.stream().anyMatch(EventDsl.ShopCount.class::isInstance)
+                ? MissionRepository.evaluate(games.jdbc(), gameId, pending.turn()) : null;
         String text = success ? option.successText() : option.failText();
         games.jdbc().update("""
                 UPDATE game_turning_points SET chosen_option_id = ?, success = ?, applied_effects = ?::jsonb,
                     result_text = ?, resolved_at = now() WHERE id = ? AND resolved_at IS NULL
                 """, optionId, success, json.writeValueAsString(applied), text, pending.id());
         games.jdbc().update("UPDATE games SET version = version + 1 WHERE id = ?", gameId);
-        Chosen response = new Chosen(success, text, appliedViews, games.state(gameId, userId));
+        Chosen response = new Chosen(success, text, appliedViews, games.state(gameId, userId), missionEvent);
         return turns.cache(gameId, key, "turning-point-choice", response, Chosen.class);
     }
 }

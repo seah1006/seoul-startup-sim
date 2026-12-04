@@ -171,6 +171,8 @@ class EndingIntegrationTest {
         playQuarters(id, 4);
         var chosen = openSecondShop(id);
         assertTrue(chosen.game().mission().achieved());
+        assertEquals("SECOND_SHOP", chosen.missionEvent().code());
+        assertTrue(chosen.missionEvent().text().contains("목표 달성"));
         assertEquals(3, chosen.game().mission().achievedTurn());
         sell.sell(id, user, "branch-sale", chosen.game().version());
         assertRecordedSecondShop(id, "SOLD");
@@ -188,10 +190,25 @@ class EndingIntegrationTest {
     }
 
     private TurningPointService.Chosen openSecondShop(long id) {
+        return openSecondShop(id, 3);
+    }
+
+    @Test
+    void alreadyAchievedBranchDoesNotNotifyAgain() {
+        long id = game("SECOND_SHOP");
+        playQuarters(id, 4);
+        assertEquals("SECOND_SHOP", openSecondShop(id).missionEvent().code());
+        next(id, "after-first-branch");
+        var chosen = openSecondShop(id, 4);
+        assertNull(chosen.missionEvent());
+        assertEquals(3, chosen.game().mission().achievedTurn());
+    }
+
+    private TurningPointService.Chosen openSecondShop(long id, int branchTurn) {
         long definition = jdbc.queryForObject("""
                 INSERT INTO turning_points (code, title, base_probability, min_turn)
-                VALUES ('SECOND_BRANCH', '2호점', 1, 0) RETURNING id
-                """, Long.class);
+                VALUES (?, '2호점', 1, 0) RETURNING id
+                """, Long.class, "SECOND_BRANCH_" + branchTurn);
         jdbc.update("""
                 INSERT INTO turning_point_options
                     (turning_point_id, order_no, label, success_formula, on_success, on_fail, success_text, fail_text)
@@ -202,14 +219,14 @@ class EndingIntegrationTest {
                 Long.class, definition);
         jdbc.update("""
                 INSERT INTO game_turning_points (game_id, turn, turning_point_id, definition_rev, payload)
-                VALUES (?, 3, ?, 1, ?::jsonb)
-                """, id, definition, """
+                VALUES (?, ?, ?, 1, ?::jsonb)
+                """, id, branchTurn, definition, """
                 {"code":"SECOND_BRANCH","title":"2호점","description":"2호점을 엽니다.","options":[
                   {"optionId":%d,"orderNo":1,"label":"오픈","probability":1,"successRatePct":100,"onSuccess":"매장 수 +1",
                    "onFail":"변화 없음","successEffects":[{"type":"SHOP_COUNT","delta":1}],"failEffects":[],
                    "successText":"열었습니다.","failText":"-"}]}
                 """.formatted(option));
-        return points.choose(id, user, "open-branch", option);
+        return points.choose(id, user, "open-branch-" + branchTurn, option);
     }
 
     private void assertRecordedSecondShop(long id, String endingType) {
@@ -373,6 +390,41 @@ class EndingIntegrationTest {
     }
 
     @Test
+    void challengeHttpContract() throws Exception {
+        var mvc = MockMvcBuilders.webAppContextSetup(context).apply(SecurityMockMvcConfigurers.springSecurity()).build();
+        long id = game();
+        String path = "/api/challenges/" + id;
+        mvc.perform(get(path)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/challenges/9223372036854775807")).andExpect(status().isNotFound());
+        mvc.perform(post(path).header("X-Guest-Token", token).header("Idempotency-Key", "test")
+                .contentType("application/json").content("{}")).andExpect(status().isNotFound());
+        playQuarters(id, 4);
+        sell.sell(id, user, "source-sale", repository.state(id, user).version());
+        mvc.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.replayable").value(true))
+                .andExpect(jsonPath("$.challenge.sourceGameId").value(id));
+        mvc.perform(post(path).header("Idempotency-Key", "test").contentType("application/json").content("{}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(path).header("X-Guest-Token", token).header("Idempotency-Key", "test")
+                .contentType("application/json").content(json.writeValueAsString(java.util.Map.of("ownerName", "나".repeat(41)))))
+                .andExpect(status().isBadRequest());
+        var request = post(path).header("Authorization", "Bearer " + token).header("Idempotency-Key", "test")
+                .contentType("application/json").content("{\"ownerName\":\"도전자\"}");
+        var first = mvc.perform(request).andExpect(status().isCreated()).andExpect(jsonPath("$.owner.name").value("도전자"))
+                .andExpect(jsonPath("$.currentTurn").value(0)).andReturn().getResponse().getContentAsString();
+        mvc.perform(request).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.gameId").value(json.readTree(first).get("gameId").longValue()));
+    }
+
+    @Test
+    void challengeComparisonUsesRankingMetricsInOrder() {
+        assertEquals(ChallengeRecord.Result.WIN, ChallengeRecord.compare(3, 1, 1, 1, 2, 9, 9, 9));
+        assertEquals(ChallengeRecord.Result.LOSS, ChallengeRecord.compare(2, 1, 9, 9, 2, 2, 1, 1));
+        assertEquals(ChallengeRecord.Result.WIN, ChallengeRecord.compare(2, 3, 2, 1, 2, 3, 1, 2));
+        assertEquals(ChallengeRecord.Result.LOSS, ChallengeRecord.compare(2, 3, 2, 1, 2, 3, 2, 2));
+        assertEquals(ChallengeRecord.Result.TIE, ChallengeRecord.compare(2, 3, 2, 1, 2, 3, 2, 1));
+    }
+
+    @Test
     @DisplayName("요약: 소유자만, 종료 전 409 GAME_NOT_ENDED, 종료 후 game_records 원본과 계약 필드")
     void summaryContract() throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(context).apply(SecurityMockMvcConfigurers.springSecurity()).build();
@@ -401,10 +453,11 @@ class EndingIntegrationTest {
                 .andExpect(jsonPath("$.shopCount").value(1))
                 .andExpect(jsonPath("$.mission.code").value("SURVIVE_3Y"))
                 .andExpect(jsonPath("$.mission.achieved").value(false))
+                .andExpect(jsonPath("$.challengeable").value(true))
                 .andExpect(jsonPath("$.shareUrl").value("/share/" + id))
                 .andReturn().getResponse().getContentAsString();
         assertEquals(List.of("gameId", "endingType", "ownerName", "shopName", "areaName", "serviceName", "survivedQuarters",
-                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission"),
+                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission", "challenge", "challengeComparison", "challengeable"),
                 List.copyOf(json.readTree(body).propertyNames()));
     }
     @Test

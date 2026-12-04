@@ -84,6 +84,7 @@ it('엔딩 요약과 새 창업을 표시한다', async () => {
   g.status = 'ENDED';
   g.endingType = 'SOLD';
   vi.spyOn(api, 'summary').mockResolvedValue({
+    challengeable: true,
     mission: g.mission,
     gameId: g.gameId,
     endingType: 'SOLD',

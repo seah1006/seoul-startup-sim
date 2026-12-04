@@ -39,6 +39,8 @@ class MinorEventContentTest {
     private static final EventEngine ENGINE = new EventEngine(null, null, VALIDATOR, null, null, null, JSON);
     private static List<EventDefinitionRepository.Definition> minors;
     private static int minorRows;
+    private static long unplayed;
+    private static long settled;
     private static JdbcTemplate jdbc;
 
     @BeforeAll
@@ -50,7 +52,9 @@ class MinorEventContentTest {
         seedLegacyRecord();
         flyway.target("14.2").load().migrate();
         seedPostV14Records();
-        flyway.target(org.flywaydb.core.api.MigrationVersion.LATEST).load().migrate();
+        flyway.target("14.3").load().migrate();
+        seedBeforeV15();
+        flyway.target("15").load().migrate();
         minorRows = jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MINOR'", Integer.class);
         // 저장소는 검증기를 통과한 정의만 돌려준다. 하나라도 빠지면 아래 개수 비교가 실패한다.
         minors = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).turningPoints().stream()
@@ -84,6 +88,77 @@ class MinorEventContentTest {
                 SELECT id, user_id, '테스트', 'CLOSED', 1, 0, 0, 1, 'A', '상권', 'CS100010', '업종', '가게', '사장', ?::date, ?::date
                 FROM games WHERE id = ?
                 """, endedAt, endedAt, id);
+    }
+
+    private static void seedBeforeV15() {
+        long user = jdbc.queryForObject("INSERT INTO users (nickname) VALUES ('이전 사용자') RETURNING id", Long.class);
+        long version = jdbc.queryForObject("INSERT INTO data_versions (source, status) VALUES ('migration-fixture', 'ACTIVE') RETURNING id", Long.class);
+        jdbc.update("""
+                INSERT INTO trade_areas (area_code, name, area_type_name, geom, centroid, version_id)
+                VALUES ('UPGRADE', '이전 상권', '골목상권',
+                        ST_Multi(ST_GeomFromText('POLYGON((126 37,128 37,128 39,126 39,126 37))',4326)),
+                        ST_SetSRID(ST_MakePoint(127,38),4326), ?)
+                """, version);
+        unplayed = seedV14Game(user);
+        settled = seedV14Game(user);
+        seedSettlement(settled);
+        seedRecord(settled, "2026-12-01");
+    }
+
+    private static void seedSettlement(long id) {
+        jdbc.update("""
+                INSERT INTO turn_results (game_id, turn, market_size, share, revenue, visitors,
+                    cost, profit, area_rank, stat_changes, response)
+                VALUES (?, 0, 1000, 0.1, 100, 10, 50, 50, 1, '[]', '{}')
+                """, id);
+        jdbc.update("UPDATE games SET current_turn = 1, status = 'ENDED', ending_type = 'CLOSED' WHERE id = ?", id);
+    }
+
+    private static long seedV14Game(long user) {
+        long id = jdbc.queryForObject("""
+                INSERT INTO games (user_id, seed, start_quarter, last_quarter, cash, initial_capital, settings)
+                VALUES (?, 123, '20231', '20234', 50000000, 50000000, '{"initialCapital":50000000}') RETURNING id
+                """, Long.class, user);
+        jdbc.update("""
+                INSERT INTO owners (game_id, name, background, cooking, service, management, marketing,
+                    stamina, network, focus_stat_1)
+                VALUES (?, '사장', 'LOCAL', 12, 22, 32, 42, 52, 62, 'service')
+                """, id);
+        jdbc.update("""
+                INSERT INTO shops (game_id, area_code, area_name, service_code, service_name, name, geom, capital)
+                VALUES (?, 'UPGRADE', '이전 상권', 'CS100010', '업종', '가게', ST_SetSRID(ST_MakePoint(127,38),4326), 50000000)
+                """, id);
+        return id;
+    }
+
+    @Test
+    void v15BackfillsOnlyGamesThatHaveNotSettled() {
+        var repository = new GameRepository(jdbc, JSON);
+        var challenges = new ChallengeService(repository);
+        var records = new GameRecordRepository(jdbc);
+        var originalOwner = jdbc.queryForObject("SELECT user_id FROM games WHERE id = ?", Long.class, unplayed);
+        var starter = repository.owner(unplayed);
+        assertThat(jdbc.queryForObject("SELECT event_area_type #>> '{}' FROM shops WHERE game_id = ?", String.class, unplayed))
+                .isEqualTo("골목상권");
+        assertThat(jdbc.queryForObject("SELECT event_area_type FROM shops WHERE game_id = ?", String.class, settled)).isNull();
+        assertThat(challenges.preview(settled).replayable()).isFalse();
+        assertThat(records.summary(settled).challengeable()).isFalse();
+        assertThatThrownBy(() -> challenges.create(settled, originalOwner, "old-settled", null, null))
+                .isInstanceOfSatisfying(GameException.class, error -> {
+                    assertThat(error.status).isEqualTo(409);
+                    assertThat(error.code).isEqualTo("CHALLENGE_UNAVAILABLE");
+                });
+
+        // V15 적용 뒤 정산과 능력치 변화를 겪고 종료해도, 도전은 마이그레이션 당시 시작값을 쓴다.
+        jdbc.update("UPDATE owners SET cooking = 99 WHERE game_id = ?", unplayed);
+        seedSettlement(unplayed);
+        records.insert(unplayed, "CLOSED", null, java.time.Instant.parse("2026-12-02T00:00:00Z"));
+        assertThat(challenges.preview(unplayed).replayable()).isTrue();
+        assertThat(records.summary(unplayed).challengeable()).isTrue();
+        var replay = challenges.create(unplayed, originalOwner, "old-unplayed", null, null);
+        assertThat(replay.owner()).isEqualTo(starter);
+        assertThat(jdbc.queryForObject("SELECT event_area_type #>> '{}' FROM shops WHERE game_id = ?", String.class, replay.gameId()))
+                .isEqualTo("골목상권");
     }
 
     @Test

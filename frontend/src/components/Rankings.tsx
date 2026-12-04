@@ -23,6 +23,7 @@ function RankingTable({ data }: { data: Rankings }) {
             <th>생존</th>
             <th>누적 순이익</th>
             <th>목표</th>
+            <th>도전</th>
           </tr>
         </thead>
         <tbody>
@@ -61,6 +62,13 @@ function RankingTable({ data }: { data: Rankings }) {
                   </>
                 ) : (
                   '목표 없음'
+                )}
+              </td>
+              <td>
+                {e.challengeable && (
+                  <Link className="button" to={`/challenge/${e.gameId}`}>
+                    같은 조건으로 도전
+                  </Link>
                 )}
               </td>
             </tr>
