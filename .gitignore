@@ -57,3 +57,7 @@ desktop.ini
 /deploy/app.jar
 /deploy/frontend/
 *.dump
+
+# ===== Playwright =====
+/frontend/playwright-report/
+/frontend/test-results/
