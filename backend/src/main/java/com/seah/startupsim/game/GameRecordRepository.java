@@ -20,7 +20,7 @@ public class GameRecordRepository {
 
     public record Summary(long gameId, String endingType, String ownerName, String shopName, String areaName,
             String serviceName, int survivedQuarters, long totalProfit, long bestQuarterProfit, int shopCount,
-            String shareUrl, Mission.Ending mission, ChallengeRecord.Reference challenge, ChallengeRecord.Comparison challengeComparison) {}
+            String shareUrl, Mission.Ending mission, ChallengeRecord.Reference challenge, ChallengeRecord.Comparison challengeComparison, boolean challengeable) {}
 
     private final JdbcTemplate jdbc;
 
@@ -67,27 +67,25 @@ public class GameRecordRepository {
                 LEFT JOIN users u ON u.id = r.user_id
                 WHERE record.game_id = ?
                 """.formatted(DISPLAY_NICKNAME), (row, index) -> row.getObject("game_id") == null ? null
-                : new Source(ChallengeRecord.reference(row), row.getLong("best_quarter_profit"), row.getInt("shop_count")), gameId);
-        Source source = rows.isEmpty() ? null : rows.getFirst();
+                : ChallengeRecord.reference(row), gameId);
+        var source = rows.isEmpty() ? null : rows.getFirst();
         var summaries = jdbc.query("""
-                SELECT * FROM game_records WHERE game_id = ?
-                """, (row, index) -> {
+                SELECT r.*, %s AS challengeable FROM game_records r JOIN games g ON g.id = r.game_id WHERE r.game_id = ?
+                """.formatted(ChallengeRecord.CHALLENGEABLE), (row, index) -> {
                     int turns = row.getInt("survived_quarters");
                     long profit = row.getLong("total_profit");
                     long best = row.getLong("best_quarter_profit");
                     int shops = row.getInt("shop_count");
                     var comparison = source == null ? null : new ChallengeRecord.Comparison(turns, profit,
-                            ChallengeRecord.compare(turns, profit, best, shops, source.reference().survivedQuarters(),
-                                    source.reference().totalProfit(), source.best(), source.shops()));
+                            ChallengeRecord.compare(turns, profit, best, shops, source.survivedQuarters(),
+                                    source.totalProfit(), source.bestQuarterProfit(), source.shopCount()));
                     return new Summary(gameId, row.getString("ending_type"), row.getString("owner_name"),
                             row.getString("shop_name"), row.getString("area_name"), row.getString("service_name"),
                             turns, profit, best, shops, shareUrl(gameId),
                             MissionRepository.ending(row.getString("mission_code"), row.getBoolean("mission_achieved"),
                                     (Integer) row.getObject("mission_achieved_turn")),
-                            source == null ? null : source.reference(), comparison);
+                            source, comparison, row.getBoolean("challengeable"));
                 }, gameId);
         return summaries.isEmpty() ? null : summaries.getFirst();
     }
-
-    private record Source(ChallengeRecord.Reference reference, long best, int shops) {}
 }

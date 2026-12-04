@@ -437,6 +437,7 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 
 - `GET /api/challenges/{sourceGameId}` (인증 불필요): 종료 기록의 `challenge`, `areaName`, `serviceName`, `startQuarter`, `mission`(6.4와 동일, 이전 기록은 null), `replayable`을 반환한다. 진행 중, 없는 게임 또는 엔딩 기록이 없는 게임은 404 `NOT_FOUND`.
 - `POST /api/challenges/{sourceGameId}` (게스트 또는 회원 인증): `Idempotency-Key` 필수(공백 불가, 최대 100자). `{ "ownerName"?: string, "shopName"?: string }` → 201 `GameState`(창업 완료, 첫 분기 결정 대기). 생략/null/공백 이름은 원본 이름을 사용한다. 이름 최대 길이는 각각 기존과 같은 40자, 80자다. 같은 사용자·원본·키를 다시 보내면 최초 생성 응답을 반환한다. 진행 중이나 기록이 없는 원본은 404이며, 초기 능력치를 정확히 알 수 없는 이전 기록은 409 `CHALLENGE_UNAVAILABLE`이다. 사건 문구·판정 정의 자체를 관리자에서 나중에 수정한 경우는 기존 엔진과 같이 재현 보장 범위에 포함되지 않는다.
-- `GameState.challenge` 및 엔딩 요약 `challenge`: 일반 게임은 null, 도전 게임은 `{ sourceGameId, nickname, ownerName, shopName, survivedQuarters, totalProfit, endingType, missionAchieved }`. 원본 닉네임의 탈퇴 표기는 기존 공개 기록 정책을 따른다.
+- `GameState.challenge` 및 엔딩 요약 `challenge`: 일반 게임은 null, 도전 게임은 `{ sourceGameId, nickname, ownerName, shopName, survivedQuarters, totalProfit, endingType, missionAchieved, bestQuarterProfit, shopCount }`. 원본 닉네임의 탈퇴 표기는 기존 공개 기록 정책을 따른다.
 - 엔딩 요약 `challengeComparison`: 일반 게임은 null, 도전 게임은 `{ survivedQuarters, totalProfit, result }`(내 기록, `result`: `WIN | LOSS | TIE`). 원본과 생존 분기, 누적 순이익, 최고 분기 순이익, 매장 수 순으로 내림차순 비교한다. 랭킹 정렬·집계는 바꾸지 않는다.
+- 랭킹 `entries[]` 및 엔딩 요약의 필수 불리언 `challengeable`은 이 기록에 도전할 수 있을 때만 true다(공개 도전 소개의 `replayable`과 같은 판정). 랭킹·엔딩·공유는 false일 때 도전 링크를 표시하지 않는다.
 - 사건 선택 응답 `missionEvent`: 최초 목표 달성일 때 `QuarterResult.missionEvent`와 같은 `{ code, title, text }`, 아니면 null. 같은 멱등 키는 최초 응답을 재전송한다.

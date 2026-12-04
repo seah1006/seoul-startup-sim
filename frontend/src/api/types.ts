@@ -50,6 +50,8 @@ export interface Decision {
   ownerActivity: 'MENU_DEV' | 'REGULARS' | 'STUDY' | 'REST';
 }
 export interface ChallengeReference {
+  bestQuarterProfit: number;
+  shopCount: number;
   sourceGameId: number;
   nickname: string;
   ownerName: string;
@@ -192,8 +194,13 @@ export interface TurningPointResult {
   game: GameState;
 }
 export interface GameSummary {
+  challengeable: boolean;
   challenge?: ChallengeReference | null;
-  challengeComparison?: { survivedQuarters: number; totalProfit: number; result: 'WIN' | 'LOSS' | 'TIE' } | null;
+  challengeComparison?: {
+    survivedQuarters: number;
+    totalProfit: number;
+    result: 'WIN' | 'LOSS' | 'TIE';
+  } | null;
   mission: Pick<MissionState, 'code' | 'title' | 'achieved' | 'achievedTurn'> | null;
   gameId: number;
   endingType: NonNullable<GameState['endingType']>;
@@ -209,6 +216,7 @@ export interface GameSummary {
 }
 export type RankingKind = 'ALL' | 'INDUSTRY' | 'AREA';
 export interface RankingEntry {
+  challengeable: boolean;
   missionCode: MissionCode | null;
   missionTitle: string | null;
   missionAchieved: boolean;

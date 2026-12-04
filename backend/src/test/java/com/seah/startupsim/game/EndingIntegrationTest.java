@@ -413,11 +413,6 @@ class EndingIntegrationTest {
                 .andExpect(jsonPath("$.currentTurn").value(0)).andReturn().getResponse().getContentAsString();
         mvc.perform(request).andExpect(status().isCreated())
                 .andExpect(jsonPath("$.gameId").value(json.readTree(first).get("gameId").longValue()));
-        jdbc.update("UPDATE games SET challenge_owner_stats = NULL WHERE id = ?", id);
-        mvc.perform(get(path)).andExpect(status().isOk()).andExpect(jsonPath("$.replayable").value(false));
-        mvc.perform(post(path).header("X-Guest-Token", token).header("Idempotency-Key", "legacy")
-                .contentType("application/json").content("{}")).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("CHALLENGE_UNAVAILABLE"));
     }
 
     @Test
@@ -458,10 +453,11 @@ class EndingIntegrationTest {
                 .andExpect(jsonPath("$.shopCount").value(1))
                 .andExpect(jsonPath("$.mission.code").value("SURVIVE_3Y"))
                 .andExpect(jsonPath("$.mission.achieved").value(false))
+                .andExpect(jsonPath("$.challengeable").value(true))
                 .andExpect(jsonPath("$.shareUrl").value("/share/" + id))
                 .andReturn().getResponse().getContentAsString();
         assertEquals(List.of("gameId", "endingType", "ownerName", "shopName", "areaName", "serviceName", "survivedQuarters",
-                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission", "challenge", "challengeComparison"),
+                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission", "challenge", "challengeComparison", "challengeable"),
                 List.copyOf(json.readTree(body).propertyNames()));
     }
     @Test

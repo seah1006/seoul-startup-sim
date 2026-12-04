@@ -64,7 +64,13 @@ function RankingTable({ data }: { data: Rankings }) {
                   '목표 없음'
                 )}
               </td>
-              <td><Link className="button" to={`/challenge/${e.gameId}`}>같은 조건으로 도전</Link></td>
+              <td>
+                {e.challengeable && (
+                  <Link className="button" to={`/challenge/${e.gameId}`}>
+                    같은 조건으로 도전
+                  </Link>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

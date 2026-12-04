@@ -66,14 +66,32 @@ function missionLabel(code: MissionState['code'], current: number | null): strin
   }
 }
 function mockPoint(turn: number, branchMission = false): TurningPoint {
-  if (branchMission && turn % 4 === 2) return {
-    gameTurningPointId: turn, code: 'TP_BRANCH_OFFER', title: '2호점 제안',
-    description: '두 번째 가게를 열 기회가 왔어요.', tier: 'MAJOR', source: 'STORY', dataNote: null,
-    options: [
-      { optionId: 1, label: '2호점을 연다', successRatePct: 100, onSuccess: '매장 수 +1', onFail: '변화 없음' },
-      { optionId: 2, label: '지금 가게를 유지한다', successRatePct: 100, onSuccess: '변화 없음', onFail: '변화 없음' },
-    ],
-  };
+  if (branchMission && turn % 4 === 2)
+    return {
+      gameTurningPointId: turn,
+      code: 'TP_BRANCH_OFFER',
+      title: '2호점 제안',
+      description: '두 번째 가게를 열 기회가 왔어요.',
+      tier: 'MAJOR',
+      source: 'STORY',
+      dataNote: null,
+      options: [
+        {
+          optionId: 1,
+          label: '2호점을 연다',
+          successRatePct: 100,
+          onSuccess: '매장 수 +1',
+          onFail: '변화 없음',
+        },
+        {
+          optionId: 2,
+          label: '지금 가게를 유지한다',
+          successRatePct: 100,
+          onSuccess: '변화 없음',
+          onFail: '변화 없음',
+        },
+      ],
+    };
   const major = turn % 4 === 2;
   const data = !major && turn % 3 === 1;
   const sales = data && turn % 2 === 0;
@@ -360,17 +378,31 @@ export async function mockRequest<T>(
     const source = db[sourceId];
     const snapshot = mockEndingRecord(sourceId);
     if (!snapshot || snapshot === 'PLAYING')
-      throw Object.assign(new Error('도전할 기록을 찾을 수 없습니다.'), { status: 404, code: 'NOT_FOUND' });
+      throw Object.assign(new Error('도전할 기록을 찾을 수 없습니다.'), {
+        status: 404,
+        code: 'NOT_FOUND',
+      });
     const preview: ChallengePreview = {
       challenge: {
         sourceGameId: sourceId,
+        bestQuarterProfit: source?.turns.length
+          ? Math.max(...source.turns.map((turn) => turn.profit))
+          : source
+            ? 0
+            : legacyBestQuarterProfit,
+        shopCount: source?.shopCount ?? 1,
         nickname: source ? '연습 사장님' : snapshot.ownerName,
-        ownerName: snapshot.ownerName, shopName: snapshot.shopName,
-        survivedQuarters: snapshot.survivedQuarters, totalProfit: snapshot.totalProfit,
-        endingType: snapshot.endingType, missionAchieved: source?.game.mission.achieved ?? false,
+        ownerName: snapshot.ownerName,
+        shopName: snapshot.shopName,
+        survivedQuarters: snapshot.survivedQuarters,
+        totalProfit: snapshot.totalProfit,
+        endingType: snapshot.endingType,
+        missionAchieved: source?.game.mission.achieved ?? false,
       },
-      areaName: snapshot.areaName, serviceName: snapshot.serviceName,
-      startQuarter: source?.game.startQuarter ?? '20231', mission: source?.game.mission ?? null,
+      areaName: snapshot.areaName,
+      serviceName: snapshot.serviceName,
+      startQuarter: source?.game.startQuarter ?? '20231',
+      mission: source?.game.mission ?? null,
       replayable: Boolean(source?.initialOwner),
     };
     if (method === 'GET') return preview as T;
@@ -383,13 +415,33 @@ export async function mockRequest<T>(
       throw Object.assign(new Error('이름 길이를 확인해 주세요.'), { status: 400 });
     const requestKey = `challenge:${key}`;
     if (source.keys[requestKey]?.path === path) return source.keys[requestKey].result as T;
-    const gameId = Math.max(Date.now(), ...Object.keys(db).map(Number).map((id) => id + 1));
-    const initialOwner = { ...structuredClone(source.initialOwner), name: names.ownerName?.trim() ? names.ownerName : snapshot.ownerName };
+    const gameId = Math.max(
+      Date.now(),
+      ...Object.keys(db)
+        .map(Number)
+        .map((id) => id + 1),
+    );
+    const initialOwner = {
+      ...structuredClone(source.initialOwner),
+      name: names.ownerName?.trim() ? names.ownerName : snapshot.ownerName,
+    };
     const game: GameState = {
-      ...source.game, gameId, status: 'PLAYING', endingType: null, version: 1, currentTurn: 0,
-      currentQuarter: source.game.startQuarter, cash: 50000000, owner: structuredClone(initialOwner),
-      shop: { ...source.game.shop, shopName: names.shopName?.trim() ? names.shopName : snapshot.shopName },
-      mission: initialMission(source.game.mission.code), pendingDecision: true, pendingTurningPoint: false,
+      ...source.game,
+      gameId,
+      status: 'PLAYING',
+      endingType: null,
+      version: 1,
+      currentTurn: 0,
+      currentQuarter: source.game.startQuarter,
+      cash: 50000000,
+      owner: structuredClone(initialOwner),
+      shop: {
+        ...source.game.shop,
+        shopName: names.shopName?.trim() ? names.shopName : snapshot.shopName,
+      },
+      mission: initialMission(source.game.mission.code),
+      pendingDecision: true,
+      pendingTurningPoint: false,
       challenge: preview.challenge,
     };
     db[gameId] = { game, initialOwner, turns: [], keys: {} };
@@ -420,7 +472,8 @@ export async function mockRequest<T>(
         };
         const entries = Object.values(db)
           .filter(({ game }) => game.status === 'ENDED' && game.endingType !== null)
-          .map<RankedRecord>(({ game, turns }) => ({
+          .map<RankedRecord>(({ game, turns, initialOwner }) => ({
+            challengeable: Boolean(initialOwner),
             rank: 0,
             gameId: game.gameId,
             missionCode: game.mission.code,
@@ -439,6 +492,7 @@ export async function mockRequest<T>(
             bestQuarterProfit: Math.max(0, ...turns.map((t) => t.profit)),
           }));
         entries.push({
+          challengeable: false,
           gameId: legacyRecord.gameId,
           ownerName: legacyRecord.ownerName,
           shopName: legacyRecord.shopName,
@@ -559,6 +613,7 @@ export async function mockRequest<T>(
             code: 'NOT_FOUND',
           });
         const summary: GameSummary = {
+          challengeable: false,
           ...record,
           mission: id === legacyRecord.gameId ? null : initialMission(),
           bestQuarterProfit: id === legacyRecord.gameId ? legacyBestQuarterProfit : 0,
@@ -630,7 +685,8 @@ export async function mockRequest<T>(
           const success = optionId !== 1 || row.game.currentTurn % 4 === 2;
           row.game.pendingTurningPoint = false;
           row.game.version++;
-          if (optionId === 1 && point.code !== 'TP_BRANCH_OFFER') row.game.cash += success ? 3000000 : -1000000;
+          if (optionId === 1 && point.code !== 'TP_BRANCH_OFFER')
+            row.game.cash += success ? 3000000 : -1000000;
           if (point.source === 'DATA' && optionId === 2) row.game.cash += 1000000;
           let missionEvent: QuarterResult['missionEvent'] = null;
           const mission = row.game.mission;
@@ -642,7 +698,11 @@ export async function mockRequest<T>(
               if (!mission.achieved) {
                 mission.achieved = true;
                 mission.achievedTurn = row.game.currentTurn - 1;
-                missionEvent = { code: mission.code, title: mission.title, text: '목표 달성! ' + mission.title };
+                missionEvent = {
+                  code: mission.code,
+                  title: mission.title,
+                  text: '목표 달성! ' + mission.title,
+                };
               }
             }
           }
@@ -659,7 +719,9 @@ export async function mockRequest<T>(
       {
         matches: () => path.endsWith('/turning-point'),
         handle: function handleGameRoute1() {
-          result = row.game.pendingTurningPoint ? mockPoint(row.game.currentTurn, row.game.mission.code === 'SECOND_SHOP') : null;
+          result = row.game.pendingTurningPoint
+            ? mockPoint(row.game.currentTurn, row.game.mission.code === 'SECOND_SHOP')
+            : null;
         },
       },
       {
@@ -693,19 +755,28 @@ export async function mockRequest<T>(
               status: 409,
               code: 'GAME_NOT_ENDED',
             });
-          const stats = (entry: typeof row) => [entry.turns.length,
+          const stats = (entry: typeof row) => [
+            entry.turns.length,
             entry.turns.reduce((sum, t) => sum + t.profit, 0),
             entry.turns.length ? Math.max(...entry.turns.map((t) => t.profit)) : 0,
-            entry.shopCount ?? 1];
+            entry.shopCount ?? 1,
+          ];
           const reference = row.game.challenge;
           const original = reference ? db[reference.sourceGameId] : undefined;
           let challengeComparison: GameSummary['challengeComparison'] = null;
           if (original) {
-            const mine = stats(row), theirs = stats(original);
-            const order = mine.map((value, index) => value - theirs[index]).find((diff) => diff !== 0) ?? 0;
-            challengeComparison = { survivedQuarters: mine[0], totalProfit: mine[1], result: order > 0 ? 'WIN' : order < 0 ? 'LOSS' : 'TIE' };
+            const mine = stats(row),
+              theirs = stats(original);
+            const order =
+              mine.map((value, index) => value - theirs[index]).find((diff) => diff !== 0) ?? 0;
+            challengeComparison = {
+              survivedQuarters: mine[0],
+              totalProfit: mine[1],
+              result: order > 0 ? 'WIN' : order < 0 ? 'LOSS' : 'TIE',
+            };
           }
           result = {
+            challengeable: Boolean(row.initialOwner),
             challenge: reference ?? null,
             challengeComparison,
             mission: row.game.mission,
@@ -820,7 +891,7 @@ export async function mockRequest<T>(
                   ? r.areaRank.rank
                   : mission.code === 'BLACK_4'
                     ? streak
-                    : row.shopCount ?? 1;
+                    : (row.shopCount ?? 1);
           mission.progress.current = current;
           mission.progress.label = missionLabel(mission.code, current);
           if (
