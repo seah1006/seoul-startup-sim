@@ -56,6 +56,9 @@ class EventFlowIntegrationTest {
     @Autowired GameRepository repository;
     @Autowired AdvanceService advance;
     @Autowired TurningPointService points;
+    @Autowired ChallengeService challenges;
+    @Autowired EndingService ending;
+    @Autowired GameRecordRepository records;
     @Autowired EventDefinitionRepository definitions;
     @Autowired EventDefinitionValidator validator;
     @Autowired ObjectMapper json;
@@ -123,6 +126,55 @@ class EventFlowIntegrationTest {
                     chosen.game().version(), shopCount(id), chosen.game().owner().stats()));
         }
         return quarters;
+    }
+
+    @Test
+    @DisplayName("원본과 도전은 라이브 점포·설정 변경 뒤에도 동일한 8분기 결산·사건·엔딩을 기록한다")
+    void challengeReplaysOriginal() {
+        long original = game(20261118);
+        var start = repository.state(original, user);
+        var initialRivals = initialRivals(original);
+        assertFalse(initialRivals.isEmpty());
+        var originalTurns = play(original, "original");
+        assertTrue(originalTurns.stream().anyMatch(q -> q.turningPoint() != null));
+        ending.sell(original, user, "sale", repository.state(original, user).version());
+
+        jdbc.update("DELETE FROM stores");
+        jdbc.update("UPDATE game_settings SET value = '42'::jsonb WHERE key = 'initialCapital'");
+        // 원본의 초기 경쟁점이 진행 중 닫힌 경우에도 도전은 열린 상태에서 시작한다.
+        jdbc.update("UPDATE rivals SET closed_turn = 7 WHERE game_id = ? AND opened_turn = 0", original);
+        var challenge = challenges.create(original, user, "replay", null, " ");
+        long id = challenge.gameId();
+        assertEquals(start.owner(), challenge.owner());
+        assertEquals(start.shop(), challenge.shop());
+        assertEquals(start.cash(), challenge.cash());
+        assertEquals(start.currentTurn(), challenge.currentTurn());
+        assertEquals(start.version(), challenge.version());
+        assertEquals(start.mission(), challenge.mission());
+        assertEquals(start.startQuarter(), challenge.startQuarter());
+        assertEquals(start.lastQuarter(), challenge.lastQuarter());
+        assertEquals(repository.game(original, user, false).seed(), repository.game(id, user, false).seed());
+        assertEquals(repository.game(original, user, false).settings(), repository.game(id, user, false).settings());
+        assertEquals(initialRivals, initialRivals(id));
+        String pins = "SELECT source, version_id FROM game_data_pins WHERE game_id = ? ORDER BY source, version_id";
+        assertEquals(jdbc.queryForList(pins, original), jdbc.queryForList(pins, id));
+        assertEquals(originalTurns, play(id, "challenge"));
+        String turns = "SELECT to_jsonb(t) - 'game_id' FROM turn_results t WHERE game_id = ? ORDER BY turn";
+        assertEquals(jdbc.queryForList(turns, original), jdbc.queryForList(turns, id));
+        String events = "SELECT to_jsonb(t) - 'game_id' - 'id' - 'resolved_at' - 'created_at' FROM game_turning_points t WHERE game_id = ? ORDER BY turn";
+        assertEquals(jdbc.queryForList(events, original), jdbc.queryForList(events, id));
+        ending.sell(id, user, "sale", repository.state(id, user).version());
+        String outcome = "SELECT ending_type, survived_quarters, total_profit, best_quarter_profit, shop_count, sale_value, mission_achieved FROM game_records WHERE game_id = ?";
+        assertEquals(jdbc.queryForMap(outcome, original), jdbc.queryForMap(outcome, id));
+        assertEquals(ChallengeRecord.Result.TIE, records.summary(id).challengeComparison().result());
+        assertEquals(original, records.summary(id).challenge().sourceGameId());
+    }
+
+    private List<Map<String, Object>> initialRivals(long id) {
+        return jdbc.queryForList("""
+                SELECT sbiz_store_id, is_virtual, service_code, ST_AsText(geom), is_franchise, opened_turn, closed_turn
+                FROM rivals WHERE game_id = ? AND opened_turn = 0 ORDER BY rivals.id
+                """, id);
     }
 
     @Test
