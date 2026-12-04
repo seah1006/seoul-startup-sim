@@ -43,12 +43,15 @@ public class EventContextFactory {
         values.put("serviceCode", shop.serviceCode());
         values.put("rivalCount", shop.rivalCount());
         values.put("shopCount", jdbc.queryForObject("SELECT shop_count FROM games WHERE id = ?", Integer.class, id));
-        jdbc.query("SELECT category FROM service_industries WHERE service_code = ?", row -> {
-            values.put("industryCategory", row.getString(1));
-        }, shop.serviceCode());
-        jdbc.query("SELECT area_type_name FROM trade_areas WHERE area_code = ?", row -> {
-            put(values, "area.areaType", row.getObject(1));
-        }, shop.areaCode());
+        jdbc.query("""
+                SELECT CASE WHEN s.event_area_type IS NOT NULL THEN 'FOOD' ELSE i.category END AS category,
+                       CASE WHEN s.event_area_type IS NOT NULL THEN s.event_area_type #>> '{}' ELSE a.area_type_name END AS area_type
+                FROM shops s LEFT JOIN service_industries i ON i.service_code = s.service_code
+                LEFT JOIN trade_areas a ON a.area_code = s.area_code WHERE s.game_id = ?
+                """, row -> {
+            put(values, "industryCategory", row.getObject("category"));
+            put(values, "area.areaType", row.getObject("area_type"));
+        }, id);
         jdbc.query("""
                 SELECT q.store_count, q.franchise_count, q.opening_count, q.closing_count,
                        q.opening_rate, q.closing_rate,

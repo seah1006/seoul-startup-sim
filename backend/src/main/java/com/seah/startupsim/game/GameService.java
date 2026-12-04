@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 생성 시 데이터·설정을 고정하고, 창업·결정 변경은 소유권 확인과 행 잠금으로 보호한다. */
 @Service
 public class GameService {
-    private record Area(String name, String districtCode, BigDecimal areaM2) {}
+    private record Area(String name, String districtCode, BigDecimal areaM2, String eventAreaType) {}
 
     private final GameRepository repository;
     private final OwnerCandidates candidates;
@@ -77,6 +77,10 @@ public class GameService {
                 """, id, request.ownerName(), request.background().name(), stats.get("cooking"), stats.get("service"),
                 stats.get("management"), stats.get("marketing"), stats.get("stamina"), stats.get("network"),
                 focus.isEmpty() ? null : focus.getFirst(), focus.size() < 2 ? null : focus.get(1));
+        repository.jdbc().update("""
+                UPDATE games g SET challenge_owner_stats = to_jsonb(o) - 'game_id' - 'name'
+                FROM owners o WHERE o.game_id = g.id AND g.id = ?
+                """, id);
         return repository.state(id, user);
     }
 
@@ -91,10 +95,10 @@ public class GameService {
             throw GameException.invalid("이미 창업한 게임입니다.");
         }
         var areas = repository.jdbc().query("""
-                SELECT a.name, a.district_code, a.area_m2 FROM trade_areas a
+                SELECT a.name, a.district_code, a.area_m2, a.area_type_name FROM trade_areas a
                 WHERE area_code = ? AND ST_Contains(geom, ST_SetSRID(ST_MakePoint(?, ?), 4326))
                 """, (row, index) -> new Area(row.getString("name"), row.getString("district_code"),
-                row.getBigDecimal("area_m2")), request.areaCode(), request.lng(), request.lat());
+                row.getBigDecimal("area_m2"), row.getString("area_type_name")), request.areaCode(), request.lng(), request.lat());
         if (areas.isEmpty()) {
             throw GameException.invalid("고정된 상권 영역 안의 위치를 선택해 주세요.");
         }
@@ -113,10 +117,10 @@ public class GameService {
         }
         repository.jdbc().update("""
                 INSERT INTO shops (game_id, area_code, area_name, district_code, service_code, service_name,
-                                   name, geom, capital, area_m2)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326), ?, ?)
+                                   name, geom, capital, area_m2, event_area_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326), ?, ?, coalesce(to_jsonb(?::text), 'null'::jsonb))
                 """, id, request.areaCode(), area.name(), area.districtCode(), request.serviceCode(),
-                industries.getFirst(), request.shopName(), request.lng(), request.lat(), game.initialCapital(), area.areaM2());
+                industries.getFirst(), request.shopName(), request.lng(), request.lat(), game.initialCapital(), area.areaM2(), area.eventAreaType());
         for (String code : mapping.smallCodes(request.serviceCode())) {
             repository.jdbc().update("""
                     INSERT INTO rivals (game_id, sbiz_store_id, service_code, geom)

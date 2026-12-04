@@ -52,6 +52,11 @@ export default function Game() {
   if (!game.shop) return <ShopSetup game={game} onGame={setGame} />;
   return (
     <>
+      {game.status === 'PLAYING' && game.challenge && (
+        <p className="challenge-target">
+          {game.challenge.nickname}님 기록에 도전 중 · 목표선 생존 <NumericText value={game.challenge.survivedQuarters} />분기 · 순이익 <NumericText value={money(game.challenge.totalProfit)} />
+        </p>
+      )}
       <div className="section-title">
         <div>
           <p>

@@ -1,6 +1,7 @@
 import type {
   Mission,
   GameSummary,
+  ChallengePreview,
   Rankings,
   RankingKind,
   TurningPoint,
@@ -75,7 +76,7 @@ export async function sendWithGuestRecovery(
   }
   window.dispatchEvent(new Event('authchange'));
   if (optional) return send(null);
-  if (/^\/(new|games)(?:\/|$)/.test(window.location.pathname)) return send(await guest());
+  if (/^\/(new|games|challenge)(?:\/|$)/.test(window.location.pathname)) return send(await guest());
   window.dispatchEvent(new Event('authrequired'));
   return response;
 }
@@ -85,7 +86,7 @@ export async function request<T>(
   body?: unknown,
   key?: string,
 ): Promise<T> {
-  const gameRequest = /^\/(games|owners)(?:\/|$)/.test(url);
+  const gameRequest = /^\/(games|owners)(?:\/|$)/.test(url) || (method === 'POST' && url.startsWith('/challenges/'));
   const token = gameRequest ? await guest() : localStorage.getItem(guestStorageKey);
   if (useMock) {
     try {
@@ -143,6 +144,9 @@ export async function advanceWithRecovery(game: GameState, onRefresh: (game: Gam
 export const api = {
   missions: () => request<Mission[]>('/missions'),
   guest,
+  challenge: (id: string) => request<ChallengePreview>(`/challenges/${id}`),
+  startChallenge: (id: string, names: { ownerName: string; shopName: string }, key: string) =>
+    request<GameState>(`/challenges/${id}`, 'POST', names, key),
   turningPoint: (id: number) => request<TurningPoint | null>(`/games/${id}/turning-point`),
   choose: (id: number, optionId: number) =>
     request<TurningPointResult>(

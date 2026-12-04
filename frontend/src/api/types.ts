@@ -49,7 +49,26 @@ export interface Decision {
   marketingBudget: number;
   ownerActivity: 'MENU_DEV' | 'REGULARS' | 'STUDY' | 'REST';
 }
+export interface ChallengeReference {
+  sourceGameId: number;
+  nickname: string;
+  ownerName: string;
+  shopName: string;
+  survivedQuarters: number;
+  totalProfit: number;
+  endingType: NonNullable<GameState['endingType']>;
+  missionAchieved: boolean;
+}
+export interface ChallengePreview {
+  challenge: ChallengeReference;
+  areaName: string;
+  serviceName: string;
+  startQuarter: string;
+  mission: GameSummary['mission'];
+  replayable: boolean;
+}
 export interface GameState {
+  challenge?: ChallengeReference | null;
   mission: MissionState;
   gameId: number;
   version: number;
@@ -166,12 +185,15 @@ export interface TurningPoint {
   }[];
 }
 export interface TurningPointResult {
+  missionEvent?: QuarterResult['missionEvent'];
   success: boolean;
   resultText: string;
   effects: { label: string; value: string }[];
   game: GameState;
 }
 export interface GameSummary {
+  challenge?: ChallengeReference | null;
+  challengeComparison?: { survivedQuarters: number; totalProfit: number; result: 'WIN' | 'LOSS' | 'TIE' } | null;
   mission: Pick<MissionState, 'code' | 'title' | 'achieved' | 'achievedTurn'> | null;
   gameId: number;
   endingType: NonNullable<GameState['endingType']>;
