@@ -1,6 +1,24 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
+import { loadEnv } from 'vite';
 import { guardWrites, isLoopback, openRankings } from './checks';
+
+test.beforeEach(({ baseURL }) => {
+  test.skip(
+    !baseURL || !URL.canParse(baseURL) || !isLoopback(new URL(baseURL)),
+    '쓰기 시연은 루프백 주소에서만 실행합니다.',
+  );
+
+  // `npm run dev`와 동일한 개발 모드에서 .env 파일 및 프로세스 환경 변수를 확인한다.
+  const frontendDir = fileURLToPath(new URL('..', import.meta.url));
+  const env = loadEnv('development', frontendDir, 'VITE_');
+  const apiTarget = env.VITE_API_TARGET || 'http://localhost:8081';
+  test.skip(
+    !URL.canParse(apiTarget) || !isLoopback(new URL(apiTarget)),
+    '쓰기 시연은 루프백 Vite API 프록시에서만 실행합니다.',
+  );
+});
 
 test('게스트 창업 → 운영·결산·사건 → 매각·공유 → 랭킹', async ({
   page,
@@ -9,7 +27,6 @@ test('게스트 창업 → 운영·결산·사건 → 매각·공유 → 랭킹'
   request,
 }) => {
   const target = new URL(baseURL!);
-  test.skip(!isLoopback(target), '쓰기 시연은 루프백 주소에서만 실행합니다.');
   const blocked = await guardWrites(context, target.origin);
   const owner = '시연 사장';
   const shop = `시연 가게 ${randomUUID().slice(0, 8)}`;
