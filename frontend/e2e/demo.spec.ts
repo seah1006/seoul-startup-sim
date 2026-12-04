@@ -20,7 +20,7 @@ test.beforeEach(({ baseURL }) => {
   );
 });
 
-test('게스트 창업 → 운영·결산·사건 → 매각·공유 → 랭킹', async ({
+test('게스트 창업 → 매각·공유 → 같은 조건 도전·비김 → 랭킹', async ({
   page,
   context,
   baseURL,
@@ -104,11 +104,19 @@ test('게스트 창업 → 운영·결산·사건 → 매각·공유 → 랭킹'
     await expect(page.getByRole('progressbar', { name: mission })).toBeVisible();
   });
 
-  await test.step('4분기 운영 결정·결산 확인, 뜨는 사건에 응답', async () => {
+  type Quarter = {
+    receipt: string;
+    event: { title: string; choice: string; result: string } | null;
+  };
+  const originalGamePath = new URL(page.url()).pathname;
+  const originalId = originalGamePath.split('/').at(-1);
+  const quartersToSell = 4;
+
+  async function playQuarters(replay?: Quarter[]) {
     await expect(button('가게 매각하고 은퇴')).toBeDisabled();
-    const quarters: string[] = [];
-    for (let index = 1; index <= 4; index++) {
-      await test.step(`${index}번째 분기`, async () => {
+    const history: Quarter[] = [];
+    for (let index = 0; index < quartersToSell; index++) {
+      const played = await test.step(`${index + 1}번째 분기`, async () => {
         await expect(operation).toBeVisible();
         await page.getByRole('combobox', { name: '가격 수준' }).selectOption('HIGH');
         await page.getByRole('spinbutton', { name: '직원 수' }).fill('1');
@@ -118,43 +126,108 @@ test('게스트 창업 → 운영·결산·사건 → 매각·공유 → 랭킹'
         await expect(receipt.getByRole('heading', { name: shop })).toBeVisible();
         await expect(receipt.getByText('매출', { exact: true })).toBeVisible();
         await expect(receipt.getByText('순이익', { exact: true })).toBeVisible();
-        const quarter = await receipt.getByText(/^\d{4}년 \d분기 결산/).innerText();
-        expect(quarters).not.toContain(quarter);
-        quarters.push(quarter);
+        await expect(receipt.getByText(/^\d{4}년 \d분기 결산/)).toBeVisible();
+        const ending = replay?.[index];
+        if (ending) await expect(receipt).toHaveText(ending.receipt, { useInnerText: true });
+        const played: Quarter = { receipt: await receipt.innerText(), event: null };
+        expect(history.map((item) => item.receipt)).not.toContain(played.receipt);
         await button('다음 운영 계획').click();
         await expect(operation.or(event)).toBeVisible();
+        if (ending) expect(await event.isVisible()).toBe(ending.event !== null);
         if (await event.isVisible()) {
-          // 사건 종류와 성공 여부는 시드에 따라 달라진다.
-          await event.getByRole('button').first().click();
-          await expect(event.getByText(/^(성공|실패) · /)).toBeVisible();
+          const choiceButton = ending?.event
+            ? event.getByRole('button', { name: ending.event.choice, exact: true })
+            : event.getByRole('button').first();
+          await expect(choiceButton).toBeEnabled();
+          const title = await event.getByRole('heading').first().innerText();
+          const choice = await choiceButton.innerText();
+          await choiceButton.click();
+          const result = event.getByText(/^(성공|실패) · /);
+          await expect(result).toBeVisible();
+          played.event = { title, choice, result: await result.innerText() };
+          if (ending) expect(played.event).toEqual(ending.event);
           await event.getByRole('button', { name: '운영 계획으로' }).click();
         }
         await expect(operation).toBeVisible();
+        return played;
       });
+      history.push(played);
     }
-  });
+    return history;
+  }
 
-  await test.step('매각 확정, 엔딩 요약과 공개 공유 페이지 검증', async () => {
+  async function sell() {
     await button('가게 매각하고 은퇴').click();
     await page
       .getByRole('dialog', { name: '가게를 매각하고 은퇴할까요?' })
       .getByRole('button', { name: '매각 확정' })
       .click();
     await expect(page.getByRole('heading', { name: '가게를 매각하고 은퇴했어요' })).toBeVisible();
+  }
+
+  const original = await test.step('원본 4분기 운영·결산·사건 선택', () => playQuarters());
+
+  await test.step('매각 확정, 엔딩 요약과 공개 공유 페이지 검증', async () => {
+    await sell();
     await expect(page.getByText(`${owner} 사장님의 ${shop}`)).toBeVisible();
     await expect(page.getByText(/^누적 순이익\s*-?[\d,]/)).toBeVisible();
-    const gameId = new URL(page.url()).pathname.split('/').at(-1);
     const share = page.getByRole('link', { name: '공유 페이지' });
-    await expect(share).toHaveAttribute('href', `/share/${gameId}`);
+    await expect(share).toHaveAttribute('href', `/share/${originalId}`);
     await share.click();
-    await expect(page).toHaveURL(new URL(`/share/${gameId}`, target).href);
+    await expect(page).toHaveURL(new URL(`/share/${originalId}`, target).href);
     await expect(page.getByRole('heading', { name: shop, level: 1 })).toBeVisible();
     await expect(page.getByText(owner, { exact: true })).toBeVisible();
     await expect(page.getByText('누적 순이익', { exact: true })).toBeVisible();
   });
 
-  await test.step('공유 페이지에서 홈으로 돌아와 랭킹 열기', async () => {
-    await page.getByRole('link', { name: '나도 창업해 보기' }).click();
+  await test.step('공유 페이지에서 같은 조건으로 도전, 원본 요약과 도전 띠 확인', async () => {
+    const challengePath = `/challenge/${originalId}`;
+    const challengeLink = page.getByRole('link', { name: '같은 조건으로 도전' });
+    await expect(challengeLink).toHaveAttribute('href', challengePath);
+    await challengeLink.click();
+    await expect(page).toHaveURL(new URL(challengePath, target).href);
+    await expect(page.getByRole('heading', { name: '같은 조건으로 도전' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: shop, level: 2 })).toBeVisible();
+    await expect(
+      page.getByText(new RegExp(`매각 · 생존 ${quartersToSell}분기 · 누적 순이익`)),
+    ).toBeVisible();
+    await expect(page.getByText(`목표: ${mission} · 미달성`)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '사장님 이름' })).toHaveValue(owner);
+    await expect(page.getByRole('textbox', { name: '가게 이름' })).toHaveValue(shop);
+    await button('도전 시작').click();
+    await expect(page).toHaveURL(/\/games\/\d+$/);
+    expect(new URL(page.url()).pathname).not.toBe(originalGamePath);
+    await expect(
+      page.getByText(new RegExp(`기록에 도전 중 · 목표선 생존 ${quartersToSell}분기 · 순이익`)),
+    ).toBeVisible();
+  });
+
+  // 매각하려면 최소 4분기가 필요하며, 비김을 검증하려면 원본과 같은 시점에 매각해야 한다.
+  await test.step('도전 4분기 재현: 같은 운영 결정·사건 선택, 같은 결산과 사건 결과', () =>
+    playQuarters(original));
+
+  await test.step('도전 매각 후 원본 vs 나 비교표와 비김 확인', async () => {
+    await sell();
+    await expect(page.getByRole('heading', { name: '원본 vs 나' })).toBeVisible();
+    const comparison = page.getByRole('table').filter({
+      has: page.getByRole('columnheader', { name: '원본', exact: true }),
+    });
+    await expect(comparison.getByRole('columnheader', { name: '나', exact: true })).toBeVisible();
+    for (const metric of ['생존', '누적 순이익', '최고 분기 순이익', '매장 수']) {
+      const row = comparison.getByRole('row').filter({
+        has: page.getByRole('rowheader', { name: metric, exact: true }),
+      });
+      const values = row.getByRole('cell');
+      await expect(values).toHaveCount(2);
+      const originalValue = await values.nth(0).innerText();
+      expect(originalValue).toMatch(/\d/);
+      await expect(values.nth(1)).toHaveText(originalValue);
+    }
+    await expect(page.getByText('비겼어요', { exact: true })).toBeVisible();
+  });
+
+  await test.step('홈으로 돌아와 랭킹 열기', async () => {
+    await page.getByRole('link', { name: '골목장부', exact: true }).click();
     await openRankings(page);
   });
   expect(blocked, '로컬 시연 도중 발생한 외부 쓰기 시도').toEqual([]);
