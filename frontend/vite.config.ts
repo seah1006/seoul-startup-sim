@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -12,6 +12,10 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: { '/api': apiTarget, '/share': apiTarget },
     },
-    test: { environment: 'jsdom', setupFiles: './src/test/setup.ts' },
+    test: {
+      environment: 'jsdom',
+      setupFiles: './src/test/setup.ts',
+      exclude: [...configDefaults.exclude, 'e2e/**'],
+    },
   };
 });
