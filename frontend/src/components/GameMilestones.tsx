@@ -208,6 +208,15 @@ export function EndingScreen({ game }: { game: GameState }) {
               </strong>
             </div>
           </div>
+          {summary.weekly && (
+            <p>
+              {summary.weeklyRank != null ? (
+                <>주간 순위 <NumericText value={summary.weeklyRank} />위</>
+              ) : (
+                '해당 주의 내 최고 기록만 주간 순위에 올라요.'
+              )}
+            </p>
+          )}
           {summary.challenge && summary.challengeComparison && (
             <section className="challenge-comparison">
               <h3>원본 vs 나</h3>

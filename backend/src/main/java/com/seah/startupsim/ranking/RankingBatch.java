@@ -56,15 +56,14 @@ public class RankingBatch {
                     INSERT INTO ranking_snapshots (ranking_date, kind, key, rank, game_id, refreshed_at)
                     SELECT ranking_date, kind, key, rank, game_id, ? FROM (
                         SELECT r.ranking_date, k.kind, k.key, r.game_id,
-                               RANK() OVER (PARTITION BY k.kind, k.key ORDER BY r.survived_quarters DESC,
-                                   r.total_profit DESC, r.best_quarter_profit DESC, r.shop_count DESC) AS rank
+                               RANK() OVER (PARTITION BY k.kind, k.key ORDER BY %s) AS rank
                         FROM game_records r
                         CROSS JOIN LATERAL (VALUES ('ALL', ''), ('INDUSTRY', r.service_code), ('AREA', r.area_code))
                             AS k(kind, key)
                         WHERE r.ranking_date = ?
                     ) ranked
                     WHERE rank <= ?
-                    """, Timestamp.from(now), Date.valueOf(date), TOP);
+                    """.formatted(RankingRepository.SCORE_ORDER), Timestamp.from(now), Date.valueOf(date), TOP);
         }
         Refresh refresh = new Refresh(true, dates, now);
         last.set(refresh);

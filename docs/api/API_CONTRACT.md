@@ -1,4 +1,4 @@
-# API 계약 v1.4 (프론트엔드 ↔ 백엔드)
+# API 계약 v1.5 (프론트엔드 ↔ 백엔드)
 
 > 프론트엔드와 백엔드가 동시에 개발할 수 있도록 먼저 정한 계약입니다. 바꿀 때는 이 문서를 먼저 고치고 커밋합니다.
 > 기준 설계: `docs/DESIGN.md` 2~8장, 12장.
@@ -338,7 +338,7 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - `V11__board.sql`: `posts`, `comments`, `post_likes`, `post_reports`, `post_views`. `author_id`, `game_id`, `parent_id`, `reply_count`, `service_code`, `area_code`, `survived_quarters`, `total_profit`, `shop_name`, `owner_name`, `is_pinned`, `version`을 사용. 검증한 목록 파라미터로 `Pageable`을 만든다(임의 정렬 필드나 입력 자동 보정에 의존하지 않음). 글/댓글: `ACTIVE|HIDDEN|DELETED`; 신고: `PENDING|RESOLVED|DISMISSED`. 읽기 전용 `BoardRecordReadRepository`는 공식 엔딩 요약 원본과 게임 소유/종료 상태를 조회한다. 카운터·조회수 쓰기와 공개 대상 확인은 트랜잭션에서 처리한다.
 
 ### 후속으로 미룬 것
-- 랭킹 행 → 인증글 연결: 3장 랭킹 응답에 `gameId`를 추가하고 일괄 조회로 N+1을 피하는 후속 계약.
+- 랭킹 행 → 인증글 연결: v1.5의 8장 참조.
 - 이미지 업로드, 동네 반응 답글(선택 코드로 결정론 유지), 관리자 조치 감사 이력.
 
 ## 5. v1.3 추가 (회원 인증과 계정) — 2026-11-18
@@ -441,3 +441,17 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - 엔딩 요약 `challengeComparison`: 일반 게임은 null, 도전 게임은 `{ survivedQuarters, totalProfit, result }`(내 기록, `result`: `WIN | LOSS | TIE`). 원본과 생존 분기, 누적 순이익, 최고 분기 순이익, 매장 수 순으로 내림차순 비교한다. 랭킹 정렬·집계는 바꾸지 않는다.
 - 랭킹 `entries[]` 및 엔딩 요약의 필수 불리언 `challengeable`은 이 기록에 도전할 수 있을 때만 true다(공개 도전 소개의 `replayable`과 같은 판정). 랭킹·엔딩·공유는 false일 때 도전 링크를 표시하지 않는다.
 - 사건 선택 응답 `missionEvent`: 최초 목표 달성일 때 `QuarterResult.missionEvent`와 같은 `{ code, title, text }`, 아니면 null. 같은 멱등 키는 최초 응답을 재전송한다.
+## 8. v1.5 추가 (주간 도전과 랭킹 행 링크, TASK-013)
+
+- `GET /api/weekly` (공개) → `{ weekStart, weekEnd, areaName, serviceName, startQuarter, mission, background, stats, focusStats, recordCount, leader }`. `weekStart`와 `weekEnd`는 KST 월요일·일요일 날짜이며 `recordCount`는 완료 기록 수, `leader`는 순위 행 또는 null이다. 사용할 활성 매출 자료가 없으면 503 `WEEKLY_UNAVAILABLE`.
+- `POST /api/weekly` (게스트 또는 회원 인증, `Idempotency-Key` 필수) `{ weekStart: "YYYY-MM-DD", ownerName?, shopName? }` → `201 GameState`. `weekStart`는 소개에서 확인한 필수 날짜다(누락/형식 오류는 400 `VALIDATION_FAILED`). 현재 주와 다르면 게임을 만들지 않고 409 `WEEK_CHANGED`를 반환하므로 새 조건을 다시 확인한다. 생략/null/공백 이름은 임의 지정 기본 이름(사장님, 우리 가게)을 사용한다. 이름 길이 40/80자, 키 최대 100자. 현재 주 안에서 같은 사용자·주·키는 최초 응답을 반환한다(주가 이미 바뀐 경우 재시도도 409이며 이전에 생성된 게임은 남는다). 사용할 활성 매출 자료가 없으면 503 `WEEKLY_UNAVAILABLE`.
+- `GET /api/weekly/rankings?week=YYYY-MM-DD&limit=` (공개) → `{ weekStart, entries }`. week 생략 시 이번 주, 이번 주 포함 최근 4주의 월요일만 허용(그 외 400 `VALIDATION_FAILED`). limit 기본 50, 1~100(기존 랭킹과 동일). 종료 기록만, 사용자별 최고 기록 한 건. 기존 랭킹의 네 점수와 동순위 방식을 유지한다.
+- `GameState` 및 엔딩 요약에 `weekly: { weekStart } | null` 추가. 엔딩 요약의 `weeklyRank`는 해당 기록이 현재 사용자별 최고 기록이면 그 시점의 순위, 아니면 null이다.
+- 일반 및 주간 랭킹의 각 `entries[]`에 `recordPostId: number | null` 추가. 공개 상태인 엔딩 인증글만 반환하며 행의 공유 경로는 `/share/{gameId}`다.
+### 주간 조건 생성·재현 기준 (임의 지정)
+
+- `weekStart:라벨`의 UTF-8 SHA-256 앞 8바이트를 빅엔디언 signed long으로 읽는다. `seed` 라벨 값은 게임 시드이고 그 외 라벨 값은 바닥 나머지로 후보 인덱스를 정한다. 업종·상권 코드는 DB `C` 정렬을 사용한다. 능력치는 기존 배경 후보 생성기를 사용하고 집중 능력치 두 개는 중복 없이 고른다.
+- 활성 매출의 첫 분기에서 판매액이 양수이고 면 폴리곤이 있는 외식 업종·상권만 후보에 넣는다. 마지막 분기는 고정 원본 매출 또는 고정 자치구 평균으로 계산할 수 있는 마지막 연속 분기다. 센트로이드가 면 안에 없으면 PostGIS `ST_PointOnSurface`를 사용한다. 목표 선택은 운영 가능 분기 수로 거른 후보에서 같은 해시 방식으로 고른다(3년 버티기 12분기, 4분기 연속 흑자 4분기, 2호점 7분기 이상. 2호점은 기본 확장 사건의 6분기 조건과 마지막 분기에 선택할 수 없는 규칙을 반영).
+- 주간 조건, 분기 자료 버전 FK(출처별 여러 활성 분기의 버전 ID 모두 보존), 경쟁 점포 행(기존 매핑·300m 규칙 적용), 자치구 평균 대체값은 하나의 `REPEATABLE READ` 트랜잭션으로 고정한다. 조건은 월요일 00:05 KST 또는 해당 주의 첫 소개/시작 요청에서 생성한다. 공개 소개는 자료 부족(503)만 서버 인스턴스 및 주 기준 최대 10분간 재시도하지 않는다(임의 지정). 스케줄러나 인증된 시작 요청으로 그 사이 생성되면 즉시 보여준다. 주간 게임은 핀과 경쟁 점포를 게임별로 복사하며 구 평균은 주간 스냅샷을 참조한다. 주간 게임의 일반 재도전은 이 대체값을 상속하지만 주간 랭킹에는 등록하지 않는다.
+- 기존 같은 조건 도전과 마찬가지로 운영자가 사건 정의나 선택지를 변경하면 그 변경 전후의 재현은 보장하지 않는다.
+- 동점인 동일 사용자의 기록 중 게임 ID가 더 작은 기록을 표시한다. 다른 사용자끼리의 동점은 기존과 같이 공동 순위다. 주간 랭킹은 엔딩 기록을 직접 읽기 때문에 배치 갱신을 기다리지 않는다.

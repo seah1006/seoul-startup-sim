@@ -34,11 +34,10 @@ const stories = [
   '골목 상권 도전기',
   '첫 흑자 분기를 돌아보며',
 ];
-const records = seedBoardRecords;
 
 function seed() {
   return Array.from({ length: 29 }, (_, i): MockPost => {
-    const record = records[i - 1] ?? null;
+    const record = seedBoardRecords[i - 1] ?? null;
     const date = new Date(Date.UTC(2026, 10, 18, 3, -i * 20)).toISOString();
     return {
       item: {
@@ -571,4 +570,12 @@ export function mockBoardRequest(
     return new Response(null, { status: 204 });
   }
   return missing();
+}
+
+export function mockRecordPostId(gameId: number) {
+  return (
+    load().posts.find(
+      (post) => !post.deleted && !post.hidden && post.item.record?.gameId === gameId,
+    )?.item.postId ?? null
+  );
 }

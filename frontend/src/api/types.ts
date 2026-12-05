@@ -69,7 +69,26 @@ export interface ChallengePreview {
   mission: GameSummary['mission'];
   replayable: boolean;
 }
+export interface WeeklyReference {
+  weekStart: string;
+}
+export interface WeeklyPreview extends WeeklyReference {
+  weekEnd: string;
+  areaName: string;
+  serviceName: string;
+  startQuarter: string;
+  mission: Mission;
+  background: Background;
+  stats: Stats;
+  focusStats: Stat[];
+  recordCount: number;
+  leader: RankingEntry | null;
+}
+export interface WeeklyRankings extends WeeklyReference {
+  entries: RankingEntry[];
+}
 export interface GameState {
+  weekly?: WeeklyReference | null;
   challenge?: ChallengeReference | null;
   mission: MissionState;
   gameId: number;
@@ -194,6 +213,8 @@ export interface TurningPointResult {
   game: GameState;
 }
 export interface GameSummary {
+  weekly?: WeeklyReference | null;
+  weeklyRank?: number | null;
   challengeable: boolean;
   challenge?: ChallengeReference | null;
   challengeComparison?: {
@@ -216,6 +237,7 @@ export interface GameSummary {
 }
 export type RankingKind = 'ALL' | 'INDUSTRY' | 'AREA';
 export interface RankingEntry {
+  recordPostId: number | null;
   challengeable: boolean;
   missionCode: MissionCode | null;
   missionTitle: string | null;

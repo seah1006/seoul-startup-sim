@@ -1,5 +1,6 @@
 package com.seah.startupsim.game;
 
+import com.seah.startupsim.ranking.RankingRepository;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -20,7 +21,7 @@ public class GameRecordRepository {
 
     public record Summary(long gameId, String endingType, String ownerName, String shopName, String areaName,
             String serviceName, int survivedQuarters, long totalProfit, long bestQuarterProfit, int shopCount,
-            String shareUrl, Mission.Ending mission, ChallengeRecord.Reference challenge, ChallengeRecord.Comparison challengeComparison, boolean challengeable) {}
+            String shareUrl, Mission.Ending mission, ChallengeRecord.Reference challenge, ChallengeRecord.Comparison challengeComparison, boolean challengeable, GameResponses.Weekly weekly, Integer weeklyRank) {}
 
     private final JdbcTemplate jdbc;
 
@@ -42,12 +43,12 @@ public class GameRecordRepository {
                 INSERT INTO game_records
                     (game_id, user_id, nickname, ending_type, survived_quarters, total_profit, best_quarter_profit,
                      shop_count, sale_value, area_code, area_name, service_code, service_name, shop_name, owner_name,
-                     ended_at, ranking_date, mission_code, mission_achieved, mission_achieved_turn, challenge_of)
+                     ended_at, ranking_date, mission_code, mission_achieved, mission_achieved_turn, challenge_of, weekly_of)
                 SELECT g.id, g.user_id, u.nickname, ?,
                        (SELECT count(*) FROM turn_results t WHERE t.game_id = g.id),
                        (SELECT coalesce(sum(t.profit), 0) FROM turn_results t WHERE t.game_id = g.id),
                        (SELECT coalesce(max(t.profit), 0) FROM turn_results t WHERE t.game_id = g.id),
-                       g.shop_count, ?, s.area_code, s.area_name, s.service_code, s.service_name, s.name, o.name, ?, ?, g.mission_code, g.mission_achieved_turn IS NOT NULL, g.mission_achieved_turn, g.challenge_of
+                       g.shop_count, ?, s.area_code, s.area_name, s.service_code, s.service_name, s.name, o.name, ?, ?, g.mission_code, g.mission_achieved_turn IS NOT NULL, g.mission_achieved_turn, g.challenge_of, g.weekly_of
                 FROM games g
                 JOIN users u ON u.id = g.user_id
                 JOIN shops s ON s.game_id = g.id
@@ -79,12 +80,14 @@ public class GameRecordRepository {
                     var comparison = source == null ? null : new ChallengeRecord.Comparison(turns, profit,
                             ChallengeRecord.compare(turns, profit, best, shops, source.survivedQuarters(),
                                     source.totalProfit(), source.bestQuarterProfit(), source.shopCount()));
+                    var week = row.getObject("weekly_of", LocalDate.class);
                     return new Summary(gameId, row.getString("ending_type"), row.getString("owner_name"),
                             row.getString("shop_name"), row.getString("area_name"), row.getString("service_name"),
                             turns, profit, best, shops, shareUrl(gameId),
                             MissionRepository.ending(row.getString("mission_code"), row.getBoolean("mission_achieved"),
                                     (Integer) row.getObject("mission_achieved_turn")),
-                            source, comparison, row.getBoolean("challengeable"));
+                            source, comparison, row.getBoolean("challengeable"), GameResponses.Weekly.of(week),
+                            RankingRepository.weeklyRank(jdbc, week, gameId));
                 }, gameId);
         return summaries.isEmpty() ? null : summaries.getFirst();
     }

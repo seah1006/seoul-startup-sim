@@ -11,6 +11,7 @@ public class DataVersionPurgeService {
     private static final String ELIGIBLE = """
             v.status IN ('READY','FAILED')
             AND NOT EXISTS (SELECT 1 FROM game_data_pins p WHERE p.version_id=v.id)
+            AND NOT EXISTS (SELECT 1 FROM weekly_data_pins p WHERE p.version_id=v.id)
             AND NOT EXISTS (SELECT 1 FROM trade_areas a WHERE a.version_id=v.id)
             AND NOT EXISTS (SELECT 1 FROM stores s WHERE s.version_id=v.id)
             """;
@@ -27,12 +28,16 @@ public class DataVersionPurgeService {
         // 활성화와 새 pin의 FK 잠금에 직렬화. 미리보기는 삭제 권한이 아니다.
         List<Long> ids = jdbc.queryForList("SELECT v.id FROM data_versions v WHERE " + ELIGIBLE
                 + " ORDER BY v.id FOR UPDATE", Long.class);
+        int removed = 0;
         for (Long id : ids) {
+            // 행 잠금을 기다리는 사이 커밋된 참조는 새 READ COMMITTED 스냅샷에서 확인한다.
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM data_versions v WHERE v.id=? AND "
+                    + ELIGIBLE + ")", Boolean.class, id))) continue;
             for (String table : List.of("area_sales_q", "area_stores_q", "area_floating_pop_q", "area_worker_pop_q")) {
                 jdbc.update("DELETE FROM " + table + " WHERE version_id=?", id);
             }
-            jdbc.update("DELETE FROM data_versions v WHERE v.id=? AND " + ELIGIBLE,id);
+            removed += jdbc.update("DELETE FROM data_versions v WHERE v.id=? AND " + ELIGIBLE,id);
         }
-        return ids.size();
+        return removed;
     }
 }
