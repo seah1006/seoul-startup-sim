@@ -26,6 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** V8 시드 콘텐츠를 켠 상태에서 8분기 재현성, 반응·순간 형식, 정의 추가에 대한 판정 불변을 검증한다. */
 @Testcontainers
@@ -61,6 +65,9 @@ class EventFlowIntegrationTest {
     @Autowired GameRecordRepository records;
     @Autowired EventDefinitionRepository definitions;
     @Autowired EventDefinitionValidator validator;
+    @Autowired ContentVersions versions;
+    @Autowired WeeklyService weekly;
+    @Autowired org.springframework.web.context.WebApplicationContext webContext;
     @Autowired ObjectMapper json;
     @Autowired EventContextFactory eventContexts;
     long user;
@@ -72,6 +79,7 @@ class EventFlowIntegrationTest {
         GoldenSettings.pin(jdbc, json);
         // 같은 이유로 이벤트 정의도 V8 시드 그대로 되돌린다(V12 빈도 조정·반응 조사 문법과 분리).
         GoldenEvents.pin(jdbc);
+        versions.publish();
         user = auth.create().userId();
         jdbc.update("INSERT INTO data_versions (id, source, status) VALUES (100, 'fixture', 'ACTIVE')");
         jdbc.update("""
@@ -111,7 +119,7 @@ class EventFlowIntegrationTest {
 
     private List<Quarter> play(long id, long player, String prefix) {
         List<Quarter> quarters = new ArrayList<>();
-        for (int turn = 0; turn < 8; turn++) {
+        for (int turn = repository.state(id, player).currentTurn(); turn < 8; turn++) {
             var state = repository.state(id, player);
             games.decision(id, player, turn, new GameTypes.Decision(turn % 3 == 0 ? GameTypes.Price.HIGH : GameTypes.Price.NORMAL,
                     9 + turn % 5, 2, 1000000L * (turn % 4), GameTypes.Activity.values()[turn % 4]));
@@ -135,7 +143,7 @@ class EventFlowIntegrationTest {
     @Test
     @org.springframework.transaction.annotation.Transactional
     @DisplayName("원본과 도전은 라이브 점포·설정 변경 뒤에도 동일한 8분기 결산·사건·엔딩을 기록한다")
-    void challengeReplaysOriginal() {
+    void challengeReplaysOriginal() throws Exception {
         long original = game(20261118);
         var start = repository.state(original, user);
         var initialRivals = initialRivals(original);
@@ -144,6 +152,9 @@ class EventFlowIntegrationTest {
         assertTrue(originalTurns.stream().anyMatch(q -> q.turningPoint() != null));
         ending.sell(original, user, "sale", repository.state(original, user).version());
 
+        var disabled = definitions.turningPoints().stream().filter(p -> p.code().equals(originalTurns.stream()
+                .map(Quarter::turningPoint).filter(java.util.Objects::nonNull).findFirst().orElseThrow())).findFirst().orElseThrow();
+        editPublishedContent(disabled, otherMajor(disabled));
         jdbc.update("DELETE FROM stores");
         jdbc.update("UPDATE game_settings SET value = '42'::jsonb WHERE key = 'initialCapital'");
         jdbc.update("UPDATE trade_areas SET area_type_name = '관광특구' WHERE area_code = 'A'");
@@ -164,6 +175,7 @@ class EventFlowIntegrationTest {
         assertEquals(start.lastQuarter(), challenge.lastQuarter());
         assertEquals(repository.game(original, user, false).seed(), repository.game(id, challenger, false).seed());
         assertEquals(repository.game(original, user, false).settings(), repository.game(id, challenger, false).settings());
+        assertEquals(contentVersion(original), contentVersion(id));
         assertEquals(initialRivals, initialRivals(id));
         String pins = "SELECT source, version_id FROM game_data_pins WHERE game_id = ? ORDER BY source, version_id";
         assertEquals(jdbc.queryForList(pins, original), jdbc.queryForList(pins, id));
@@ -181,6 +193,103 @@ class EventFlowIntegrationTest {
         assertEquals(jdbc.queryForMap(outcome, original), jdbc.queryForMap(outcome, id));
         assertEquals(ChallengeRecord.Result.TIE, records.summary(id).challengeComparison().result());
         assertEquals(original, records.summary(id).challenge().sourceGameId());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void weeklyKeepsOriginalContentAcrossAdminChanges() throws Exception {
+        var first = definitions.turningPoints().stream().filter(point -> point.data().get("options").size() == 3)
+                .filter(point -> EventEngine.tier(point).equals("MAJOR")).findFirst().orElseThrow();
+        var second = otherMajor(first);
+        jdbc.update("UPDATE turning_points SET enabled = (id IN (?, ?))", first.id(), second.id());
+        jdbc.update("""
+                UPDATE turning_points SET condition_expr = '{}', min_turn = 0, base_probability = 1,
+                    stat_bonus = '[]', prob_min = 0, prob_max = 1, max_fires = 1,
+                    priority = CASE WHEN id = ? THEN 999 ELSE 998 END
+                WHERE id IN (?, ?)
+                """, first.id(), first.id(), second.id());
+        jdbc.update("""
+                INSERT INTO game_settings (key, value) VALUES ('event.fire.minTurn', '0'), ('event.fire.globalGap', '0')
+                ON CONFLICT (key) DO UPDATE SET value = excluded.value
+                """);
+        long frozenVersion = versions.publish();
+        var week = weekly.currentWeek();
+        // 생성(REPEATABLE READ)을 테스트 트랜잭션 안에서 수행해 픽스처·둘째 게임의 상태를 같이 롤백한다.
+        jdbc.execute("TRUNCATE weekly_challenges CASCADE");
+        long a = weekly.create(user, "weekly-a", week, null, null).gameId();
+        assertEquals(frozenVersion, contentVersion(a));
+        var firstView = advanceFirst(a, user, "weekly-a");
+        assertEquals(first.code(), firstView.code());
+
+        editPublishedContent(first, second);
+        var live = (tools.jackson.databind.node.ObjectNode) definitions.raw(EventDefinitionRepository.Kind.TURNING_POINT, first.id()).data();
+        var options = (tools.jackson.databind.node.ArrayNode) live.get("options");
+        options.remove(2);
+        saveThroughAdmin(first.id(), live);
+        long removed = firstView.options().get(2).optionId();
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM turning_point_options WHERE id = ?", Integer.class, removed));
+
+        long otherUser = auth.create().userId();
+        long b = weekly.create(otherUser, "weekly-b", week, null, null).gameId();
+        assertEquals(frozenVersion, contentVersion(b));
+        var secondView = advanceFirst(b, otherUser, "weekly-b");
+        assertEquals(firstView.options(), secondView.options());
+        assertEquals(firstView.code(), secondView.code());
+        assertEquals(firstView.title(), secondView.title());
+        assertEquals(firstView.description(), secondView.description());
+        var chosenA = points.choose(a, user, "weekly-a-first", removed);
+        var chosenB = points.choose(b, otherUser, "weekly-b-first", removed);
+        assertEquals(chosenA.success(), chosenB.success());
+        assertEquals(chosenA.resultText(), chosenB.resultText());
+        assertEquals(chosenA.effects(), chosenB.effects());
+        assertEquals(repository.turns(a, user), repository.turns(b, otherUser));
+        assertEquals(play(a, user, "weekly-a"), play(b, otherUser, "weekly-b"));
+        ending.sell(a, user, "weekly-sale-a", repository.state(a, user).version());
+        ending.sell(b, otherUser, "weekly-sale-b", repository.state(b, otherUser).version());
+        String outcome = "SELECT ending_type, survived_quarters, total_profit, best_quarter_profit, shop_count, sale_value, mission_achieved FROM game_records WHERE game_id = ?";
+        assertEquals(jdbc.queryForMap(outcome, a), jdbc.queryForMap(outcome, b));
+
+        long fresh = game(20261118);
+        assertTrue(contentVersion(fresh) > frozenVersion);
+        assertTrue(versions.get(contentVersion(fresh)).turningPoints().stream().noneMatch(p -> p.code().equals(first.code())));
+        assertNull(advanceFirst(fresh, user, "fresh"));
+    }
+
+    private TurningPointService.View advanceFirst(long id, long player, String key) {
+        var state = repository.state(id, player);
+        games.decision(id, player, 0, new GameTypes.Decision(GameTypes.Price.HIGH, 9, 2, 0, GameTypes.Activity.values()[0]));
+        advance.advance(id, player, key + "-advance-0", state.version());
+        return points.view(id, player);
+    }
+
+    private long contentVersion(long id) {
+        return jdbc.queryForObject("SELECT content_version_id FROM games WHERE id = ?", Long.class, id);
+    }
+
+    private EventDefinitionRepository.Definition otherMajor(EventDefinitionRepository.Definition first) {
+        return definitions.turningPoints().stream().filter(point -> point.id() != first.id())
+                .filter(point -> EventEngine.tier(point).equals("MAJOR")).findFirst().orElseThrow();
+    }
+
+    private org.springframework.test.web.servlet.MockMvc adminMvc() {
+        return org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(webContext)
+                .apply(org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity()).build();
+    }
+
+    private void editPublishedContent(EventDefinitionRepository.Definition first,
+            EventDefinitionRepository.Definition second) throws Exception {
+        adminMvc().perform(post("/admin/turning-points/{id}/toggle", first.id()).with(user("admin").roles("ADMIN")).with(csrf()))
+                .andExpect(status().is3xxRedirection());
+        var current = (tools.jackson.databind.node.ObjectNode) definitions.raw(EventDefinitionRepository.Kind.TURNING_POINT, second.id()).data();
+        current.put("baseProbability", 0);
+        current.put("probMin", 0);
+        current.put("probMax", 0);
+        saveThroughAdmin(second.id(), current);
+    }
+
+    private void saveThroughAdmin(long id, tools.jackson.databind.JsonNode definition) throws Exception {
+        adminMvc().perform(post("/admin/turning-points/{id}", id).param("definition", json.writeValueAsString(definition))
+                .with(user("admin").roles("ADMIN")).with(csrf())).andExpect(status().is3xxRedirection());
     }
 
     private List<Map<String, Object>> initialRivals(long id) {
@@ -224,6 +333,7 @@ class EventFlowIntegrationTest {
                 UPDATE games SET settings = settings ||
                     '{"event.fire.minTurn":0,"event.minor.enabled":1,"event.minor.rate":1}'::jsonb WHERE id = ?
                 """, id);
+        jdbc.update("UPDATE games SET content_version_id = ? WHERE id = ?", versions.publish(), id);
         var state = repository.state(id, user);
         games.decision(id, user, 0, new GameTypes.Decision(GameTypes.Price.NORMAL, 10, 1, 0, GameTypes.Activity.REST));
         var settled = advance.advance(id, user, "minor-data", state.version());
@@ -400,7 +510,7 @@ class EventFlowIntegrationTest {
                 """));
         List<EventDefinitionRepository.Definition> extended = new ArrayList<>(List.of(extra));
         extended.addAll(seeded.reversed());
-        var engine = new EventEngine(null, null, validator, null, null, null, null);
+        var engine = new EventEngine(null, null, null, null, null, null);
         Map<String, Integer> stats = Map.of("cooking", 50, "service", 55, "management", 45, "marketing", 60,
                 "stamina", 30, "network", 50);
         int fired = 0;

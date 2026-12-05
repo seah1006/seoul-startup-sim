@@ -36,12 +36,17 @@ class MinorEventContentTest {
     private static final Pattern SINCE = Pattern.compile("history\\.quartersSince\\.([A-Z0-9_]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final EventDefinitionValidator VALIDATOR = new EventDefinitionValidator();
-    private static final EventEngine ENGINE = new EventEngine(null, null, VALIDATOR, null, null, null, JSON);
+    private static final EventEngine ENGINE = new EventEngine(null, null, null, null, null, JSON);
     private static List<EventDefinitionRepository.Definition> minors;
     private static int minorRows;
     private static long unplayed;
     private static long settled;
     private static JdbcTemplate jdbc;
+    private static final java.time.LocalDate LEGACY_WEEK = java.time.LocalDate.of(2026, 11, 30);
+    private static long legacyWeeklyGame;
+    private static String legacyGameState;
+    private static String legacyTurnState;
+    private static ContentVersions.Snapshot v16Playable;
 
     @BeforeAll
     static void migrate() {
@@ -57,12 +62,61 @@ class MinorEventContentTest {
         flyway.target("15").load().migrate();
         // V15 백필을 실제로 적용한 뒤 현재 복사 경로에 필요한 스키마를 적용한다.
         flyway.target("16").load().migrate();
+        seedV16Week();
+        var definitions = new EventDefinitionRepository(jdbc, JSON, VALIDATOR);
+        v16Playable = new ContentVersions.Snapshot(definitions.turningPoints(), definitions.reactions(), definitions.moments());
+        legacyGameState = gameState(legacyWeeklyGame);
+        legacyTurnState = turnState(legacyWeeklyGame);
+        flyway.target("17.1").load().migrate();
         minorRows = jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MINOR'", Integer.class);
         // 저장소는 검증기를 통과한 정의만 돌려준다. 하나라도 빠지면 아래 개수 비교가 실패한다.
         minors = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).turningPoints().stream()
                 .filter(point -> EventEngine.tier(point).equals("MINOR")).toList();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MAJOR'", Integer.class))
                 .isEqualTo(12);
+    }
+
+    private static void seedV16Week() {
+        jdbc.update("""
+                INSERT INTO weekly_challenges (week_start, seed, start_quarter, last_quarter, initial_capital, settings,
+                    area_code, area_name, service_code, service_name, geom, event_area_type, challenge_owner_stats, mission_code)
+                VALUES (?, 123, '20231', '20234', 50000000, '{"initialCapital":50000000}',
+                    'UPGRADE', '이전 상권', 'CS100010', '업종', ST_SetSRID(ST_MakePoint(127,38),4326),
+                    '"골목상권"', '{}', 'AREA_TOP3')
+                """, LEGACY_WEEK);
+        long player = jdbc.queryForObject("SELECT user_id FROM games WHERE id = ?", Long.class, unplayed);
+        legacyWeeklyGame = seedV14Game(player);
+        seedSettlement(legacyWeeklyGame);
+        jdbc.update("""
+                UPDATE games SET status = 'PLAYING', ending_type = NULL, weekly_of = ?, weekly_market_of = ? WHERE id = ?
+                """, LEGACY_WEEK, LEGACY_WEEK, legacyWeeklyGame);
+    }
+
+    private static String gameState(long id) {
+        return jdbc.queryForObject("SELECT (to_jsonb(g) - 'content_version_id')::text FROM games g WHERE id = ?", String.class, id);
+    }
+
+    private static String turnState(long id) {
+        return jdbc.queryForObject("SELECT to_jsonb(t)::text FROM turn_results t WHERE game_id = ?", String.class, id);
+    }
+
+    @Test
+    void v17PinsV16GamesAndWeeklyConditionsWithoutChangingExistingStateOrCandidates() {
+        long initial = jdbc.queryForObject("SELECT id FROM content_versions", Long.class);
+        assertThat(jdbc.queryForList("SELECT DISTINCT content_version_id FROM games", Long.class)).containsExactly(initial);
+        assertThat(jdbc.queryForObject("SELECT content_version_id FROM weekly_challenges WHERE week_start = ?", Long.class, LEGACY_WEEK))
+                .isEqualTo(initial);
+        assertThat(gameState(legacyWeeklyGame)).isEqualTo(legacyGameState);
+        assertThat(turnState(legacyWeeklyGame)).isEqualTo(legacyTurnState);
+        var definitions = new EventDefinitionRepository(jdbc, JSON, VALIDATOR);
+        var content = new ContentVersions(jdbc, JSON, definitions).get(initial);
+        assertThat(content).isEqualTo(v16Playable);
+        var stats = Map.of("cooking", 42, "service", 42, "management", 42, "marketing", 42, "stamina", 42, "network", 42);
+        var context = new GameContext(legacyWeeklyGame, 1, 123, 1, "20232", null);
+        var input = new HashMap<String, Object>();
+        input.put("quartersOperated", 2);
+        assertThat(ENGINE.judge(context, new HashMap<>(input), stats, content.turningPoints()))
+                .isEqualTo(ENGINE.judge(context, new HashMap<>(input), stats, v16Playable.turningPoints()));
     }
 
     private static void seedLegacyRecord() {

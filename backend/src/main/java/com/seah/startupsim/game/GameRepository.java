@@ -46,7 +46,8 @@ public class GameRepository {
     Game game(long id, long user, boolean lock) {
         var games = jdbc.query("""
                 SELECT id, user_id, seed, start_quarter, last_quarter, current_turn, status,
-                       ending_type, version, cash, initial_capital, negative_quarters, settings::text, challenge_of, weekly_of, weekly_market_of
+                       ending_type, version, cash, initial_capital, negative_quarters, settings::text, challenge_of, weekly_of,
+                       weekly_market_of, content_version_id
                 FROM games WHERE id = ?
                 """ + (lock ? " FOR UPDATE" : ""), (row, index) -> new Game(row.getLong("id"),
                 row.getLong("user_id"), row.getLong("seed"), row.getString("start_quarter"),
@@ -54,7 +55,8 @@ public class GameRepository {
                 row.getString("ending_type"), row.getLong("version"), row.getLong("cash"),
                 row.getLong("initial_capital"), row.getInt("negative_quarters"),
                 settings(row.getString("settings")), (Long) row.getObject("challenge_of"),
-                row.getObject("weekly_of", LocalDate.class), row.getObject("weekly_market_of", LocalDate.class)), id);
+                row.getObject("weekly_of", LocalDate.class), row.getObject("weekly_market_of", LocalDate.class),
+                row.getLong("content_version_id")), id);
         if (games.isEmpty()) {
             throw new GameException(404, "NOT_FOUND", "게임을 찾을 수 없습니다.");
         }

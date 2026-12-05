@@ -21,12 +21,10 @@ public class NeighborhoodEventService {
     private static final String CLOSED = "근처 같은 업종 가게 한 곳이 문을 닫았대요. 골목 분위기가 조금 달라졌어요.";
 
     private final JdbcTemplate jdbc;
-    private final EventDefinitionValidator validator;
     private final EventEffectService effects;
 
-    public NeighborhoodEventService(JdbcTemplate jdbc, EventDefinitionValidator validator, EventEffectService effects) {
+    public NeighborhoodEventService(JdbcTemplate jdbc, EventEffectService effects) {
         this.jdbc = jdbc;
-        this.validator = validator;
         this.effects = effects;
     }
 
@@ -35,7 +33,7 @@ public class NeighborhoodEventService {
             List<EventDefinitionRepository.Definition> definitions) {
         List<EventDefinitionRepository.Definition> candidates = new ArrayList<>();
         for (var definition : definitions) {
-            if (matches(definition.data().get("conditionExpr"), EventDefinitionValidator.Scope.MOMENT, variables)) {
+            if (matches(definition.data().get("conditionExpr"), variables)) {
                 candidates.add(definition);
             }
         }
@@ -54,7 +52,7 @@ public class NeighborhoodEventService {
         boolean success = EventRandom.stream(context.seed(), context.turn(), EventRandom.Purpose.MOMENT_JUDGE,
                 picked.code()).nextDouble() < rate;
         String key = success ? "onSuccess" : "onFail";
-        effects.apply(context.gameId(), context.turn(), "MOMENT", picked.id(), validator.effects(data.get(key), true, key));
+        effects.apply(context.gameId(), context.turn(), "MOMENT", picked.id(), EventContentDsl.effects(data.get(key)));
         String text = render(data.get(success ? "successText" : "failText").asString(), shop);
         return new Moment(data.get("title").asString(), text, stat, success);
     }
@@ -104,7 +102,7 @@ public class NeighborhoodEventService {
             List<EventDefinitionRepository.Definition> definitions, String rivalNews) {
         List<EventDefinitionRepository.Definition> candidates = new ArrayList<>();
         for (var definition : definitions) {
-            if (matches(definition.data().get("conditionExpr"), EventDefinitionValidator.Scope.REACTION, variables)) {
+            if (matches(definition.data().get("conditionExpr"), variables)) {
                 candidates.add(definition);
             }
         }
@@ -142,9 +140,9 @@ public class NeighborhoodEventService {
         return up ? likes * 2 : likes;
     }
 
-    private boolean matches(JsonNode condition, EventDefinitionValidator.Scope scope, Map<String, Object> variables) {
+    private boolean matches(JsonNode condition, Map<String, Object> variables) {
         EventContextFactory.defaults(condition, variables);
-        return validator.condition(condition, scope).matches(variables);
+        return EventContentDsl.condition(condition).matches(variables);
     }
 
     /** 코드순으로 정렬된 후보의 누적 가중치에서 하나를 고른다. */

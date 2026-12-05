@@ -8,7 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EventGlobalGapTest {
-    private final EventEngine engine = new EventEngine(null, null, new EventDefinitionValidator(), null, null, null, null);
+    private final EventEngine engine = new EventEngine(null, null, null, null, null, null);
     private final EventDefinitionRepository.Definition point = new EventDefinitionRepository.Definition(1, 1,
             new ObjectMapper().readTree("""
             {"code":"NEW","conditionExpr":{},"baseProbability":1,"statBonus":[],"probMin":0,"probMax":1,

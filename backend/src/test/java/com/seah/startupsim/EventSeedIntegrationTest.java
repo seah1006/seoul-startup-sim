@@ -94,7 +94,7 @@ class EventSeedIntegrationTest {
         assertEquals(36, repository.reactions().size());
         assertEquals(12, repository.moments().size());
         var point = repository.turningPoints().stream().filter(p -> p.data().get("tier").asString().equals("MAJOR")).findFirst().orElseThrow();
-        assertEquals(point.data().get("options").size(), repository.optionIds(point.id()).size());
+        assertEquals(point.data().get("options").size(), point.optionIds().size());
         jdbc.update("UPDATE reaction_templates SET enabled = false WHERE code = (SELECT min(code) FROM reaction_templates)");
         assertEquals(35, repository.reactions().size());
         jdbc.update("UPDATE reaction_templates SET enabled = true");

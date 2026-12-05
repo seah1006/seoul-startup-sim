@@ -88,9 +88,9 @@ public class EventContextFactory {
             values.put("flag." + row.getString(1), true);
         }, id);
         jdbc.query("""
-                SELECT p.code, count(*) AS times, max(g.turn) AS last_turn
-                FROM game_turning_points g JOIN turning_points p ON p.id = g.turning_point_id
-                WHERE g.game_id = ? GROUP BY p.code
+                SELECT g.payload->>'code' AS code, count(*) AS times, max(g.turn) AS last_turn
+                FROM game_turning_points g
+                WHERE g.game_id = ? GROUP BY code
                 """, row -> {
                     values.put("history.timesFired." + row.getString("code"), row.getInt("times"));
                     values.put("history.quartersSince." + row.getString("code"), context.turn() - row.getInt("last_turn"));
@@ -171,8 +171,7 @@ public class EventContextFactory {
         values.put("lastResolved.result", "NONE");
         values.put("lastResolved.quartersSince", 999);
         jdbc.query("""
-                SELECT p.code, g.success, g.turn FROM game_turning_points g
-                JOIN turning_points p ON p.id = g.turning_point_id
+                SELECT g.payload->>'code' AS code, g.success, g.turn FROM game_turning_points g
                 WHERE g.game_id = ? AND g.resolved_at IS NOT NULL
                 ORDER BY g.turn DESC, g.id DESC LIMIT 1
                 """, row -> {
