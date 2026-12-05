@@ -44,7 +44,6 @@ class WeeklyConditions {
         int focus = index(week, "focus", stats.size());
         owner.put("focus_stat_1", stats.get(focus));
         owner.put("focus_stat_2", stats.get((focus + 1 + index(week, "focus2", stats.size() - 1)) % stats.size()));
-        Mission mission = choose(Mission.values(), week, "mission");
         Map<String, Double> settings = new LinkedHashMap<>();
         jdbc.query("SELECT key, value::text FROM game_settings", row -> {
             settings.put(row.getString(1), games.settingNumber(row.getString(1), row.getString(2)));
@@ -81,7 +80,7 @@ class WeeklyConditions {
                 FROM trade_areas a CROSS JOIN service_industries i WHERE a.area_code = ? AND i.service_code = ?
                 ON CONFLICT (week_start) DO NOTHING
                 """, week, seed, start, start, settings.get("initialCapital").longValue(), games.encode(settings),
-                games.encode(owner), mission.name(), area, service);
+                games.encode(owner), Mission.AREA_TOP3.name(), area, service);
         if (inserted != 0) snapshot(week, start, area, service);
     }
 
@@ -121,10 +120,21 @@ class WeeklyConditions {
                 """, String.class, week, area, service, week));
         int offset = 0;
         while (quarters.contains(GameRepository.quarter(start, offset + 1))) offset++;
-        jdbc.update("UPDATE weekly_challenges SET last_quarter = ? WHERE week_start = ?", GameRepository.quarter(start, offset), week);
+        Mission mission = choose(missionCandidates(offset + 1), week, "mission");
+        jdbc.update("UPDATE weekly_challenges SET last_quarter = ?, mission_code = ? WHERE week_start = ?",
+                GameRepository.quarter(start, offset), mission.name(), week);
     }
 
-    private static GameException unavailable() {
+    static Mission[] missionCandidates(int quarters) {
+        return java.util.Arrays.stream(Mission.values()).filter(mission -> quarters >= switch (mission) {
+            case SURVIVE_3Y, BLACK_4 -> mission.target;
+            // 기본 확장 사건은 6분기 결산 이후에 나올 수 있다. 마지막 분기에는 사건 선택이 없다.
+            case SECOND_SHOP -> 7;
+            case PROFIT_100M, AREA_TOP3 -> 1;
+        }).toArray(Mission[]::new);
+    }
+
+    static GameException unavailable() {
         return new GameException(503, "WEEKLY_UNAVAILABLE", "주간 도전 자료를 준비하고 있어요.");
     }
 

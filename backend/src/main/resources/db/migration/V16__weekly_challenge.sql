@@ -21,8 +21,9 @@ CREATE TABLE weekly_data_pins (
     week_start date REFERENCES weekly_challenges(week_start),
     source text NOT NULL,
     version_id bigint NOT NULL REFERENCES data_versions(id),
-    PRIMARY KEY (week_start, source)
+    PRIMARY KEY (week_start, source, version_id)
 );
+CREATE INDEX weekly_data_pins_version ON weekly_data_pins (version_id);
 CREATE TABLE weekly_rivals (
     week_start date REFERENCES weekly_challenges(week_start),
     sbiz_store_id text,

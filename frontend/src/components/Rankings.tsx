@@ -1,7 +1,7 @@
 import { NumericText } from './NumericText';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, useMock } from '../api/client';
 import type { Area, Industry, RankingKind, Rankings } from '../api/types';
 import { money } from './ResultCard';
 export function rankingDates(now = new Date()) {
@@ -20,6 +20,7 @@ export function RankingTable({
     <p>{empty}</p>
   ) : (
     <div className="table-scroll">
+      {useMock && <p>연습 기록은 공개 공유 페이지를 열 수 없어요.</p>}
       <table className="ranking-table">
         <thead>
           <tr>
@@ -36,9 +37,9 @@ export function RankingTable({
           {data.entries.map((e) => (
             <tr
               key={e.gameId}
-              className="rank-row rank-linked"
+              className={useMock ? 'rank-row' : 'rank-row rank-linked'}
               onClick={(event) => {
-                if (event.target instanceof Element && !event.target.closest('a'))
+                if (!useMock && event.target instanceof Element && !event.target.closest('a'))
                   window.location.assign(`/share/${e.gameId}`);
               }}
             >
@@ -46,13 +47,17 @@ export function RankingTable({
                 <NumericText value={e.rank} />위
               </td>
               <td className="rk-owner">
-                <a
-                  className="ranking-share"
-                  href={`/share/${e.gameId}`}
-                  aria-label={`${e.ownerName}의 공유 기록`}
-                >
-                  {e.ownerName}
-                </a>
+                {useMock ? (
+                  e.ownerName
+                ) : (
+                  <a
+                    className="ranking-share"
+                    href={`/share/${e.gameId}`}
+                    aria-label={`${e.ownerName}의 공유 기록`}
+                  >
+                    {e.ownerName}
+                  </a>
+                )}
                 <br />
                 <small>
                   {e.shopName} · {e.nickname}

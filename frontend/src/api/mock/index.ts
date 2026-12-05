@@ -482,16 +482,23 @@ export async function mockRequest<T>(
     const user = mockUser(token);
     if (!user)
       throw Object.assign(new Error('인증이 필요합니다.'), { status: 401, code: 'UNAUTHORIZED' });
-    const names = (body ?? {}) as { ownerName?: string; shopName?: string };
+    const names = (body ?? {}) as { weekStart?: string; ownerName?: string; shopName?: string };
     if (
+      !names.weekStart ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(names.weekStart) ||
       !key?.trim() ||
       key.length > 100 ||
       (names.ownerName?.length ?? 0) > 40 ||
       (names.shopName?.length ?? 0) > 80
     )
-      throw Object.assign(new Error('이름 또는 요청 키를 확인해 주세요.'), {
+      throw Object.assign(new Error('주차, 이름 또는 요청 키를 확인해 주세요.'), {
         status: 400,
         code: 'VALIDATION_FAILED',
+      });
+    if (names.weekStart !== weekStart)
+      throw Object.assign(new Error('주간 도전이 바뀌었어요. 새 조건을 확인해 주세요.'), {
+        status: 409,
+        code: 'WEEK_CHANGED',
       });
     const requestKey = `weekly:${weekStart}:${user.userId}:${key}`;
     const cached = Object.values(db).find((row) => row.keys[requestKey])?.keys[requestKey];

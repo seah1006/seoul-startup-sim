@@ -150,9 +150,11 @@ export const api = {
   missions: () => request<Mission[]>('/missions'),
   guest,
   weekly: () => request<WeeklyPreview>('/weekly'),
-  weeklyRankings: (week: string) =>
-    request<WeeklyRankings>(`/weekly/rankings?${new URLSearchParams({ week })}`),
-  startWeekly: (names: { ownerName: string; shopName: string }, key: string) =>
+  weeklyRankings: (week?: string) =>
+    request<WeeklyRankings>(
+      week ? `/weekly/rankings?${new URLSearchParams({ week })}` : '/weekly/rankings',
+    ),
+  startWeekly: (names: { weekStart: string; ownerName: string; shopName: string }, key: string) =>
     request<GameState>('/weekly', 'POST', names, key),
   challenge: (id: string) => request<ChallengePreview>(`/challenges/${id}`),
   startChallenge: (id: string, names: { ownerName: string; shopName: string }, key: string) =>

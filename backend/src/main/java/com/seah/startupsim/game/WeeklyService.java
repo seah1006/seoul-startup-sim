@@ -5,6 +5,8 @@ import com.seah.startupsim.ranking.RankingRepository;
 import com.seah.startupsim.ranking.RankingService;
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.TemporalAdjusters;
 import java.util.LinkedHashMap;
@@ -19,6 +21,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 class WeeklyService {
+    // 임의 지정. 자료 부족만 제한하고 DB 오류 및 인증된 시작 요청은 숨기지 않는다.
+    private static final Duration PREVIEW_RETRY_DELAY = Duration.ofMinutes(10);
+    private record PreviewFailure(LocalDate week, Instant retryAt) {}
+
     record Preview(LocalDate weekStart, LocalDate weekEnd, String areaName, String serviceName, String startQuarter,
             Mission.Definition mission, String background, Map<String, Integer> stats, List<String> focusStats,
             long recordCount, RankingRepository.Entry leader) {}
@@ -31,6 +37,8 @@ class WeeklyService {
     private final Clock clock;
     private final TransactionTemplate generation;
     private final TransactionTemplate startGame;
+    private final Object previewGeneration = new Object();
+    private PreviewFailure previewFailure;
 
     WeeklyService(GameRepository games, ChallengeCopy copy, RankingRepository ranking, WeeklyConditions conditions,
             Clock clock, PlatformTransactionManager transactions) {
@@ -63,9 +71,30 @@ class WeeklyService {
         }
     }
 
+    private void ensureForPreview(LocalDate week) {
+        if (conditions.exists(week)) return;
+        synchronized (previewGeneration) {
+            // POST 또는 스케줄러가 회복시킨 조건은 대기 시간 안이라도 바로 보여준다.
+            if (conditions.exists(week)) return;
+            if (previewFailure != null && previewFailure.week().equals(week)
+                    && clock.instant().isBefore(previewFailure.retryAt())) {
+                throw WeeklyConditions.unavailable();
+            }
+            try {
+                ensure(week);
+                previewFailure = null;
+            } catch (GameException error) {
+                if ("WEEKLY_UNAVAILABLE".equals(error.code)) {
+                    previewFailure = new PreviewFailure(week, clock.instant().plus(PREVIEW_RETRY_DELAY));
+                }
+                throw error;
+            }
+        }
+    }
+
     Preview preview() {
         LocalDate week = currentWeek();
-        ensure(week);
+        ensureForPreview(week);
         var leader = ranking.weeklyEntries(week, 1);
         return games.jdbc().queryForObject("""
                 SELECT w.area_name, w.service_name, w.start_quarter, w.mission_code, o.*,
@@ -84,9 +113,13 @@ class WeeklyService {
                 }, week);
     }
 
-    State create(long user, String key, String ownerName, String shopName) {
+    State create(long user, String key, LocalDate expectedWeek, String ownerName, String shopName) {
         ChallengeCopy.validateKey(key);
         LocalDate week = currentWeek();
+        if (expectedWeek == null) throw GameException.invalid("도전 주차를 확인해 주세요.");
+        if (!week.equals(expectedWeek)) {
+            throw new GameException(409, "WEEK_CHANGED", "주간 도전이 바뀌었어요. 새 조건을 확인해 주세요.");
+        }
         ensure(week);
         return startGame.execute(status -> {
             var kind = ChallengeCopy.Source.WEEK;
