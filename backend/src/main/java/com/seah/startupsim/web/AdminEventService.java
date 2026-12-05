@@ -1,5 +1,6 @@
 package com.seah.startupsim.web;
 
+import com.seah.startupsim.game.ContentVersions;
 import com.seah.startupsim.game.EventDefinitionRepository;
 import com.seah.startupsim.game.EventDefinitionRepository.Kind;
 import com.seah.startupsim.game.EventDefinitionValidator;
@@ -27,11 +28,14 @@ public class AdminEventService {
         }
     }
 
+    private final ContentVersions versions;
     private final EventDefinitionRepository definitions;
     private final EventDefinitionValidator validator;
     private final ObjectMapper json;
 
-    public AdminEventService(EventDefinitionRepository definitions, EventDefinitionValidator validator, ObjectMapper json) {
+    public AdminEventService(EventDefinitionRepository definitions, EventDefinitionValidator validator, ObjectMapper json,
+            ContentVersions versions) {
+        this.versions = versions;
         this.definitions = definitions;
         this.validator = validator;
         this.json = json;
@@ -54,8 +58,10 @@ public class AdminEventService {
 
     @Transactional
     public void toggle(Kind kind, long id) {
+        versions.lockPublishing();
         existing(kind, id);
         definitions.toggle(kind, id);
+        versions.publish();
     }
 
     private EventDefinitionRepository.Definition existing(Kind kind, long id) {
@@ -68,6 +74,7 @@ public class AdminEventService {
 
     @Transactional
     public void save(Kind kind, long id, String text) {
+        versions.lockPublishing();
         var current = existing(kind, id);
         JsonNode data;
         try {
@@ -91,6 +98,7 @@ public class AdminEventService {
                 case MOMENT -> validator.moment(data);
             }
             definitions.update(kind, current, data);
+            versions.publish();
         } catch (com.seah.startupsim.game.GameException exception) {
             throw new InvalidDefinition(exception.getMessage());
         }

@@ -63,6 +63,7 @@ class GameIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired com.seah.startupsim.game.ContentVersions contentVersions;
     @Autowired
     GuestAuth auth;
     @Autowired
@@ -82,6 +83,7 @@ class GameIntegrationTest {
     @BeforeEach
     void fixture() {
         jdbc.execute("TRUNCATE turning_points, turning_point_options, reaction_templates, moment_templates CASCADE");
+        contentVersions.publish();
         jdbc.execute("""
                 TRUNCATE users, trade_areas, data_versions CASCADE
                 """);

@@ -25,15 +25,13 @@ public class TurningPointService {
 
     private final GameRepository games;
     private final TurnRepository turns;
-    private final EventDefinitionValidator validator;
     private final EventEffectService effects;
     private final ObjectMapper json;
 
-    public TurningPointService(GameRepository games, TurnRepository turns, EventDefinitionValidator validator,
+    public TurningPointService(GameRepository games, TurnRepository turns,
             EventEffectService effects, ObjectMapper json) {
         this.games = games;
         this.turns = turns;
-        this.validator = validator;
         this.effects = effects;
         this.json = json;
     }
@@ -82,7 +80,7 @@ public class TurningPointService {
         boolean success = EventRandom.stream(game.seed(), pending.turn(), EventRandom.Purpose.TURNING_POINT_SUCCESS,
                 pending.payload().code() + "#" + option.orderNo()).nextDouble() < option.probability();
         JsonNode applied = success ? option.successEffects() : option.failEffects();
-        var parsed = validator.effects(applied, false, "snapshot.effects");
+        var parsed = EventContentDsl.effects(applied);
         var appliedViews = effects.apply(gameId, pending.turn(), "TURNING_POINT", pending.id(), parsed);
         Mission.Event missionEvent = parsed.stream().anyMatch(EventDsl.ShopCount.class::isInstance)
                 ? MissionRepository.evaluate(games.jdbc(), gameId, pending.turn()) : null;

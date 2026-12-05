@@ -55,6 +55,7 @@ class BoardRecordIntegrationTest {
     }
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.seah.startupsim.game.ContentVersions contentVersions;
     @Autowired GameService games;
     @Autowired GameRepository repository;
     @Autowired AdvanceService advance;
@@ -67,6 +68,7 @@ class BoardRecordIntegrationTest {
     @BeforeEach
     void fixture() {
         jdbc.execute("TRUNCATE turning_points, turning_point_options, reaction_templates, moment_templates CASCADE");
+        contentVersions.publish();
         jdbc.execute("TRUNCATE users, trade_areas, data_versions, stores CASCADE");
         jdbc.update("INSERT INTO data_versions (id, source, status) VALUES (100, 'fixture', 'ACTIVE')");
         jdbc.update("""

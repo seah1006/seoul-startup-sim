@@ -9,7 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 
 class MinorEventEngineTest {
     private final ObjectMapper json = new ObjectMapper();
-    private final EventEngine engine = new EventEngine(null, null, new EventDefinitionValidator(), null, null, null, json);
+    private final EventEngine engine = new EventEngine(null, null, null, null, null, json);
     private final GameContext context = new GameContext(1, 1, 42, 4, "20231", null);
 
     private EventDefinitionRepository.Definition point(String code, String source) {

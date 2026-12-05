@@ -151,4 +151,36 @@ class AdminEventWebIntegrationTest {
         assertEquals(rev + 1, jdbc.queryForObject("SELECT rev FROM turning_points WHERE id = ?", Integer.class, id));
         assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM turning_point_options WHERE turning_point_id = ?", Integer.class, id));
     }
+    @Test
+    void concurrentAdminWritesPublishOrderedWholeSnapshots() throws Exception {
+        var ids = jdbc.queryForList("SELECT id FROM reaction_templates WHERE enabled ORDER BY id LIMIT 2", Long.class);
+        long before = jdbc.queryForObject("SELECT latest_content_version_id()", Long.class);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var mvc = mvc();
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<Void>>();
+            for (long id : ids) {
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    mvc.perform(post("/admin/reactions/{id}/toggle", id).with(user("admin").roles("ADMIN")).with(csrf()))
+                            .andExpect(status().is3xxRedirection());
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var future : futures) future.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var snapshots = jdbc.queryForList("SELECT snapshot::text FROM content_versions WHERE id > ? ORDER BY id", String.class, before);
+        assertEquals(2, snapshots.size());
+        assertEquals(1, disabledReactions(snapshots.getFirst(), ids));
+        assertEquals(2, disabledReactions(snapshots.getLast(), ids));
+    }
+
+    private long disabledReactions(String snapshot, java.util.List<Long> ids) {
+        long disabled = 0;
+        for (var entry : json.readTree(snapshot).get("reactions")) {
+            if (ids.contains(entry.get("definition").get("id").longValue()) && !entry.get("playable").booleanValue()) disabled++;
+        }
+        return disabled;
+    }
 }

@@ -55,11 +55,19 @@ class ChallengeCopy {
 
     State create(Source source, Object sourceId, long user, String key, String ownerName, String shopName) {
         var jdbc = games.jdbc();
+        // 원본에 콘텐츠 버전이 없으면 NULL을 복사해 라이브 정의로 진행하지 않도록 먼저 실패한다.
+        var pinned = jdbc.queryForList("SELECT content_version_id FROM %s WHERE %s = ?".formatted(source.root, source.rootKey),
+                Long.class, sourceId);
+        if (!pinned.isEmpty() && pinned.getFirst() == null) {
+            throw new ContentVersions.NotBootstrapped(source == Source.WEEK ? "주간 조건" : "원본 게임");
+        }
         long id = jdbc.queryForObject("""
                 INSERT INTO games (user_id, seed, start_quarter, last_quarter, cash, initial_capital, settings,
-                                   mission_code, version, challenge_of, weekly_of, weekly_market_of, challenge_owner_stats)
+                                   mission_code, version, challenge_of, weekly_of, weekly_market_of,
+                                   challenge_owner_stats, content_version_id)
                 SELECT ?, seed, start_quarter, last_quarter, initial_capital, initial_capital, settings,
-                       mission_code, 1, %s, %s, %s, challenge_owner_stats FROM %s WHERE %s = ? RETURNING id
+                       mission_code, 1, %s, %s, %s, challenge_owner_stats, content_version_id
+                FROM %s WHERE %s = ? RETURNING id
                 """.formatted(source.challenge, source.week, source == Source.WEEK ? "week_start" : "weekly_market_of", source.root, source.rootKey), Long.class, user, sourceId);
         jdbc.update("""
                 INSERT INTO owners (game_id, name, background, cooking, service, management, marketing,

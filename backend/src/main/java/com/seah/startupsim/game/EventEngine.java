@@ -7,7 +7,6 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
  * 결산과 종료 판정 뒤 순간 → 경쟁점 변화 → 동네 반응 → 전환점 순서로 이벤트를 만든다.
@@ -16,19 +15,17 @@ import tools.jackson.databind.node.JsonNodeFactory;
 @Component
 public class EventEngine implements TurnEventHook {
     private final GameRepository games;
-    private final EventDefinitionRepository definitions;
-    private final EventDefinitionValidator validator;
+    private final ContentVersions versions;
     private final EventContextFactory contexts;
     private final EventEffectService effects;
     private final NeighborhoodEventService neighborhood;
     private final ObjectMapper json;
 
-    public EventEngine(GameRepository games, EventDefinitionRepository definitions, EventDefinitionValidator validator,
+    public EventEngine(GameRepository games, ContentVersions versions,
             EventContextFactory contexts, EventEffectService effects, NeighborhoodEventService neighborhood,
             ObjectMapper json) {
         this.games = games;
-        this.definitions = definitions;
-        this.validator = validator;
+        this.versions = versions;
         this.contexts = contexts;
         this.effects = effects;
         this.neighborhood = neighborhood;
@@ -37,13 +34,14 @@ public class EventEngine implements TurnEventHook {
 
     @Override
     public void afterQuarter(GameContext context, QuarterOutcome outcome, TurnResultBuilder result) {
-        var points = definitions.turningPoints();
-        var reactions = definitions.reactions();
-        var moments = definitions.moments();
+        Game game = games.game(context.gameId(), context.userId(), false);
+        var content = versions.get(game.contentVersionId());
+        var points = content.turningPoints();
+        var reactions = content.reactions();
+        var moments = content.moments();
         if (points.isEmpty() && reactions.isEmpty() && moments.isEmpty()) {
             return;
         }
-        Game game = games.game(context.gameId(), context.userId(), false);
         Shop shop = games.shop(context.gameId());
         Map<String, Object> variables = contexts.variables(context, outcome);
         if (!moments.isEmpty()) {
@@ -134,11 +132,11 @@ public class EventEngine implements TurnEventHook {
             boolean eligible = gapPassed && context.turn() >= data.get("minTurn").intValue()
                     && times < data.get("maxFires").intValue()
                     && since >= data.get("cooldownQuarters").intValue()
-                    && validator.condition(data.get("conditionExpr"), EventDefinitionValidator.Scope.TURNING_POINT)
+                    && EventContentDsl.condition(data.get("conditionExpr"))
                             .matches(variables);
             double draw = EventRandom.stream(context.seed(), context.turn(), EventRandom.Purpose.TURNING_POINT_FIRE,
                     point.code()).nextDouble();
-            judged.put(point.code(), eligible && draw < validator.formula(fireFormula(data)).probability(stats));
+            judged.put(point.code(), eligible && draw < EventContentDsl.formula(fireFormula(data)).probability(stats));
         }
         return judged;
     }
@@ -171,8 +169,8 @@ public class EventEngine implements TurnEventHook {
             int since = ((Number) variables.getOrDefault("history.quartersSince." + point.code(), 999)).intValue();
             if (context.turn() >= data.get("minTurn").intValue() && times < data.get("maxFires").intValue()
                     && since >= data.get("cooldownQuarters").intValue()
-                    && validator.condition(data.get("conditionExpr"), EventDefinitionValidator.Scope.TURNING_POINT).matches(variables)
-                    && validator.formula(fireFormula(data)).probability(stats) > 0) eligible.add(point);
+                    && EventContentDsl.condition(data.get("conditionExpr")).matches(variables)
+                    && EventContentDsl.formula(fireFormula(data)).probability(stats) > 0) eligible.add(point);
         }
         if (settings.getOrDefault("event.minor.dataFirst", 1d) > 0
                 && eligible.stream().anyMatch(point -> source(point).equals("DATA"))) {
@@ -181,35 +179,29 @@ public class EventEngine implements TurnEventHook {
         int priority = eligible.stream().mapToInt(point -> point.data().get("priority").intValue()).max().orElse(-1);
         eligible.removeIf(point -> point.data().get("priority").intValue() != priority);
         eligible.sort(java.util.Comparator.comparing(EventDefinitionRepository.Definition::code));
-        double total = eligible.stream().mapToDouble(point -> validator.formula(fireFormula(point.data())).probability(stats)).sum();
+        double total = eligible.stream().mapToDouble(point -> EventContentDsl.formula(fireFormula(point.data())).probability(stats)).sum();
         double draw = EventRandom.stream(context.seed(), context.turn(), EventRandom.Purpose.MINOR_PICK, "").nextDouble() * total;
         for (var point : eligible) {
-            draw -= validator.formula(fireFormula(point.data())).probability(stats);
+            draw -= EventContentDsl.formula(fireFormula(point.data())).probability(stats);
             if (draw < 0) return point;
         }
         return null;
     }
     private static JsonNode fireFormula(JsonNode data) {
-        var formula = JsonNodeFactory.instance.objectNode();
-        formula.set("base", data.get("baseProbability"));
-        formula.set("statBonus", data.get("statBonus"));
-        formula.set("min", data.get("probMin"));
-        formula.set("max", data.get("probMax"));
-        return formula;
+        return EventContentDsl.fireFormula(data);
     }
 
     /** 화면 문구·성공률·효과 원본을 함께 고정해 이후 관리자 수정이 대기 중 선택을 바꾸지 못하게 한다. */
     private TurningPointService.FrozenPoint freeze(EventDefinitionRepository.Definition definition,
             Map<String, Integer> stats, Shop shop, Map<String, Object> variables) {
-        var ids = definitions.optionIds(definition.id());
         List<TurningPointService.FrozenOption> options = new ArrayList<>();
         for (JsonNode option : definition.data().get("options")) {
             int order = option.get("orderNo").intValue();
-            double probability = validator.formula(option.get("successFormula")).probability(stats);
-            options.add(new TurningPointService.FrozenOption(ids.get(order), order, EventText.render(option.get("label").asString(), shop, variables),
+            double probability = EventContentDsl.formula(option.get("successFormula")).probability(stats);
+            options.add(new TurningPointService.FrozenOption(definition.optionIds().get(order), order, EventText.render(option.get("label").asString(), shop, variables),
                     probability, (int) Math.round(probability * 100),
-                    effects.summary(validator.effects(option.get("onSuccess"), false, "onSuccess")),
-                    effects.summary(validator.effects(option.get("onFail"), false, "onFail")),
+                    effects.summary(EventContentDsl.effects(option.get("onSuccess"))),
+                    effects.summary(EventContentDsl.effects(option.get("onFail"))),
                     option.get("onSuccess"), option.get("onFail"), EventText.render(option.get("successText").asString(), shop, variables),
                     EventText.render(option.get("failText").asString(), shop, variables)));
         }

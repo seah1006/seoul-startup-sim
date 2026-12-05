@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** 정의를 매번 최신 상태로 읽고 잘못된 DSL은 비활성 변경 없이 해당 사용에서만 제외한다. */
+/** 편집용 최신 정의와 통계를 읽고, 게시할 정의를 검증한다. 게임은 콘텐츠 버전을 읽는다. */
 @Repository
 public class EventDefinitionRepository {
     private static final Logger LOG = LoggerFactory.getLogger(EventDefinitionRepository.class);
@@ -30,24 +30,33 @@ public class EventDefinitionRepository {
                     'orderNo', o.order_no, 'label', o.label, 'successFormula', o.success_formula,
                     'onSuccess', o.on_success, 'onFail', o.on_fail,
                     'successText', o.success_text, 'failText', o.fail_text) ORDER BY o.order_no)
-                    FROM turning_point_options o WHERE o.turning_point_id = p.id))::text AS definition
+                    FROM turning_point_options o WHERE o.turning_point_id = p.id))::text AS definition,
+                coalesce((SELECT jsonb_object_agg(o.order_no, o.id) FROM turning_point_options o
+                    WHERE o.turning_point_id = p.id), '{}'::jsonb)::text AS option_ids
             FROM turning_points p WHERE (NOT ? OR p.enabled) ORDER BY p.priority DESC, p.code
             """;
     private static final String REACTIONS = """
             SELECT id, rev, jsonb_build_object('code', code, 'kind', kind, 'author', author,
                 'rating', rating, 'weight', weight, 'enabled', enabled,
-                'conditionExpr', condition_expr, 'text', body)::text AS definition
+                'conditionExpr', condition_expr, 'text', body)::text AS definition, '{}' AS option_ids
             FROM reaction_templates WHERE (NOT ? OR enabled) ORDER BY code
             """;
     private static final String MOMENTS = """
             SELECT id, rev, jsonb_build_object('code', code, 'title', title, 'stat', stat,
                 'difficulty', difficulty, 'weight', weight, 'enabled', enabled,
                 'conditionExpr', condition_expr, 'successText', success_text,
-                'failText', fail_text, 'onSuccess', on_success, 'onFail', on_fail)::text AS definition
+                'failText', fail_text, 'onSuccess', on_success, 'onFail', on_fail)::text AS definition, '{}' AS option_ids
             FROM moment_templates WHERE (NOT ? OR enabled) ORDER BY code
             """;
 
-    public record Definition(long id, int rev, JsonNode data) {
+    public record Definition(long id, int rev, JsonNode data, Map<Integer, Long> optionIds) {
+        public Definition {
+            optionIds = Map.copyOf(optionIds);
+        }
+
+        public Definition(long id, int rev, JsonNode data) {
+            this(id, rev, data, Map.of());
+        }
         public String code() {
             return data.get("code").asString();
         }
@@ -79,40 +88,50 @@ public class EventDefinitionRepository {
     }
 
     public List<Definition> turningPoints() {
-        return load(TURNING_POINTS, true, "turning_points", validator::turningPoint);
+        return enabledValid(Kind.TURNING_POINT);
     }
 
     public List<Definition> reactions() {
-        return load(REACTIONS, true, "reaction_templates", validator::reaction);
+        return enabledValid(Kind.REACTION);
     }
 
     public List<Definition> moments() {
-        return load(MOMENTS, true, "moment_templates", validator::moment);
+        return enabledValid(Kind.MOMENT);
     }
 
-    /** 부팅 후 비활성 정의까지 전수 검사하고 DB의 활성 플래그는 변경하지 않는다. */
+    private List<Definition> enabledValid(Kind kind) {
+        return raw(kind).stream().filter(definition -> definition.data().get("enabled").booleanValue())
+                .filter(definition -> valid(kind, definition)).toList();
+    }
+
+    /** 부팅 때 편집 원본만 진단한다. 게시된 콘텐츠를 재검증하거나 변경하지 않는다. */
     @EventListener(ApplicationReadyEvent.class)
     public void validateAll() {
-        load(TURNING_POINTS, false, "turning_points", validator::turningPoint);
-        load(REACTIONS, false, "reaction_templates", validator::reaction);
-        load(MOMENTS, false, "moment_templates", validator::moment);
+        for (Kind kind : Kind.values()) raw(kind).forEach(definition -> valid(kind, definition));
     }
 
-    /** 순서 번호와 선택지 ID의 대응은 발생 시 스냅샷에만 사용한다. */
-    public Map<Integer, Long> optionIds(long turningPointId) {
-        Map<Integer, Long> ids = new LinkedHashMap<>();
-        jdbc.query("""
-                SELECT order_no, id FROM turning_point_options WHERE turning_point_id = ? ORDER BY order_no
-                """, row -> {
-                    ids.put(row.getInt("order_no"), row.getLong("id"));
-                }, turningPointId);
-        return Map.copyOf(ids);
+    boolean valid(Kind kind, Definition definition) {
+        try {
+            switch (kind) {
+                case TURNING_POINT -> validator.turningPoint(definition.data());
+                case REACTION -> validator.reaction(definition.data());
+                case MOMENT -> validator.moment(definition.data());
+            }
+            return true;
+        } catch (GameException exception) {
+            LOG.error("이벤트 정의 검증 실패: table={}, id={}, error={}", kind.table, definition.id(), exception.getMessage());
+            return false;
+        }
     }
 
-    /** 관리자 목록용: 검증하지 않고 비활성·오류 정의까지 모두 읽는다. */
+    /** 관리자 목록과 콘텐츠 게시에 사용한다. 비활성·오류 정의까지 모두 읽는다. */
     public List<Definition> raw(Kind kind) {
-        return jdbc.query(kind.select, (row, index) -> new Definition(row.getLong("id"), row.getInt("rev"),
-                json.readTree(row.getString("definition"))), false);
+        return jdbc.query(kind.select, (row, index) -> {
+            Map<Integer, Long> ids = new LinkedHashMap<>();
+            json.readTree(row.getString("option_ids")).properties().forEach(entry ->
+                    ids.put(Integer.parseInt(entry.getKey()), entry.getValue().longValue()));
+            return new Definition(row.getLong("id"), row.getInt("rev"), json.readTree(row.getString("definition")), ids);
+        }, false);
     }
 
     public Definition raw(Kind kind, long id) {
@@ -206,18 +225,4 @@ public class EventDefinitionRepository {
         return data.has(key) && !data.get(key).isNull() ? data.get(key).intValue() : fallback;
     }
 
-    private List<Definition> load(String sql, boolean enabledOnly, String table, Consumer<JsonNode> validation) {
-        List<Definition> definitions = new ArrayList<>();
-        jdbc.query(sql, row -> {
-            long id = row.getLong("id");
-            try {
-                JsonNode data = json.readTree(row.getString("definition"));
-                validation.accept(data);
-                definitions.add(new Definition(id, row.getInt("rev"), data));
-            } catch (GameException exception) {
-                LOG.error("이벤트 정의 검증 실패: table={}, id={}, error={}", table, id, exception.getMessage());
-            }
-        }, enabledOnly);
-        return List.copyOf(definitions);
-    }
 }

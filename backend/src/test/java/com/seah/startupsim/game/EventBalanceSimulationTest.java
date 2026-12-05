@@ -59,7 +59,7 @@ class EventBalanceSimulationTest {
 
     private final ObjectMapper json = new ObjectMapper();
     private final EventDefinitionValidator validator = new EventDefinitionValidator();
-    private final EventEngine engine = new EventEngine(null, null, validator, null, null, null, null);
+    private final EventEngine engine = new EventEngine(null, null, null, null, null, null);
 
     record Market(String area, String service, String quarter, long sales, int stores, String district, double size,
             String type, Map<String, Object> areaValues) {}

@@ -51,6 +51,7 @@ class EndingIntegrationTest {
     }
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.seah.startupsim.game.ContentVersions contentVersions;
     @Autowired GuestAuth auth;
     @Autowired GameService games;
     @Autowired WeeklyService weekly;
@@ -73,6 +74,7 @@ class EndingIntegrationTest {
     @BeforeEach
     void fixture() {
         jdbc.execute("TRUNCATE turning_points, turning_point_options, reaction_templates, moment_templates CASCADE");
+        contentVersions.publish();
         jdbc.execute("TRUNCATE users, trade_areas, data_versions, stores, weekly_challenges CASCADE");
         var guest = auth.create();
         user = guest.userId();

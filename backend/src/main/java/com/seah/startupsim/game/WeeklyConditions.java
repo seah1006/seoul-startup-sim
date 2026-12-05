@@ -73,10 +73,10 @@ class WeeklyConditions {
         int inserted = jdbc.update("""
                 INSERT INTO weekly_challenges (week_start, seed, start_quarter, last_quarter, initial_capital, settings,
                     area_code, area_name, district_code, service_code, service_name, geom, area_m2, event_area_type,
-                    challenge_owner_stats, mission_code)
+                    challenge_owner_stats, mission_code, content_version_id)
                 SELECT ?, ?, ?, ?, ?, ?::jsonb, a.area_code, a.name, a.district_code, i.service_code, i.name,
                        CASE WHEN ST_Contains(a.geom, a.centroid) THEN a.centroid ELSE ST_PointOnSurface(a.geom) END,
-                       a.area_m2, coalesce(to_jsonb(a.area_type_name), 'null'::jsonb), ?::jsonb, ?
+                       a.area_m2, coalesce(to_jsonb(a.area_type_name), 'null'::jsonb), ?::jsonb, ?, require_content_version_id()
                 FROM trade_areas a CROSS JOIN service_industries i WHERE a.area_code = ? AND i.service_code = ?
                 ON CONFLICT (week_start) DO NOTHING
                 """, week, seed, start, start, settings.get("initialCapital").longValue(), games.encode(settings),
