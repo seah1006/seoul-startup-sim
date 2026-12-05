@@ -47,6 +47,14 @@ class MinorEventContentTest {
     private static String legacyGameState;
     private static String legacyTurnState;
     private static ContentVersions.Snapshot v16Playable;
+    private static List<Long> legacyGames;
+
+    /** 앱 기동과 같은 부트스트랩을 새 인스턴스(캐시 없음)로 만든다. 호출할 때마다 "재기동"이다. */
+    private static ContentBootstrap bootstrap() {
+        var definitions = new EventDefinitionRepository(jdbc, JSON, VALIDATOR);
+        return new ContentBootstrap(new ContentVersions(jdbc, JSON, definitions), jdbc,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+    }
 
     @BeforeAll
     static void migrate() {
@@ -67,7 +75,13 @@ class MinorEventContentTest {
         v16Playable = new ContentVersions.Snapshot(definitions.turningPoints(), definitions.reactions(), definitions.moments());
         legacyGameState = gameState(legacyWeeklyGame);
         legacyTurnState = turnState(legacyWeeklyGame);
-        flyway.target("17.1").load().migrate();
+        flyway.target("17").load().migrate();
+        // V17은 테이블·컬럼만 만든다. 고정은 기동 부트스트랩이 한다.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM games WHERE content_version_id IS NOT NULL", Integer.class)).isZero();
+        legacyGames = jdbc.queryForList("SELECT id FROM games ORDER BY id", Long.class);
+        var pinned = bootstrap().run();
+        assertThat(pinned.pinnedGames()).isEqualTo(legacyGames.size());
+        assertThat(pinned.pinnedWeeks()).isEqualTo(1);
         minorRows = jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MINOR'", Integer.class);
         // 저장소는 검증기를 통과한 정의만 돌려준다. 하나라도 빠지면 아래 개수 비교가 실패한다.
         minors = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).turningPoints().stream()
@@ -101,9 +115,9 @@ class MinorEventContentTest {
     }
 
     @Test
-    void v17PinsV16GamesAndWeeklyConditionsWithoutChangingExistingStateOrCandidates() {
-        long initial = jdbc.queryForObject("SELECT id FROM content_versions", Long.class);
-        assertThat(jdbc.queryForList("SELECT DISTINCT content_version_id FROM games", Long.class)).containsExactly(initial);
+    void v17BootstrapPinsV16GamesAndWeeklyConditionsAndRepublishesOnlyChangedContent() throws Exception {
+        long initial = jdbc.queryForObject("SELECT min(id) FROM content_versions", Long.class);
+        assertThat(pinnedVersions(legacyGames)).containsExactly(initial);
         assertThat(jdbc.queryForObject("SELECT content_version_id FROM weekly_challenges WHERE week_start = ?", Long.class, LEGACY_WEEK))
                 .isEqualTo(initial);
         assertThat(gameState(legacyWeeklyGame)).isEqualTo(legacyGameState);
@@ -117,6 +131,56 @@ class MinorEventContentTest {
         input.put("quartersOperated", 2);
         assertThat(ENGINE.judge(context, new HashMap<>(input), stats, content.turningPoints()))
                 .isEqualTo(ENGINE.judge(context, new HashMap<>(input), stats, v16Playable.turningPoints()));
+
+        // 재기동: 라이브 내용이 같으면 새 버전을 만들지 않는다.
+        int versionsBefore = versionCount();
+        var restarted = bootstrap().run();
+        assertThat(restarted.latestVersion()).isEqualTo(jdbc.queryForObject("SELECT max(id) FROM content_versions", Long.class));
+        assertThat(restarted.pinnedGames()).isZero();
+        assertThat(versionCount()).isEqualTo(versionsBefore);
+
+        // SQL 마이그레이션처럼 라이브 테이블을 바꾼 뒤 두 인스턴스가 동시에 기동하면 새 버전은 정확히 1개다.
+        String code = jdbc.queryForObject("SELECT min(code) FROM reaction_templates WHERE enabled", String.class);
+        String body = jdbc.queryForObject("SELECT body FROM reaction_templates WHERE code = ?", String.class, code);
+        jdbc.update("UPDATE reaction_templates SET body = body || ' (SQL 수정)' WHERE code = ?", code);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var results = new ArrayList<java.util.concurrent.Future<ContentBootstrap.Result>>();
+            try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+                for (int index = 0; index < 2; index++) {
+                    results.add(executor.submit(() -> {
+                        start.await();
+                        return bootstrap().run();
+                    }));
+                }
+                start.countDown();
+                long latest = results.getFirst().get(30, java.util.concurrent.TimeUnit.SECONDS).latestVersion();
+                assertThat(results.getLast().get(30, java.util.concurrent.TimeUnit.SECONDS).latestVersion()).isEqualTo(latest);
+                assertThat(versionCount()).isEqualTo(versionsBefore + 1);
+                assertThat(latest).isGreaterThan(initial);
+                var republished = bootstrap().run();
+                assertThat(republished.latestVersion()).isEqualTo(latest);
+                assertThat(new ContentVersions(jdbc, JSON, definitions).get(latest).reactions())
+                        .anyMatch(reaction -> reaction.data().get("text").asString().endsWith("(SQL 수정)"));
+                // 기존 게임 고정은 그대로이고, 남은 NULL 행은 최신이 아니라 첫 버전에 고정된다.
+                assertThat(pinnedVersions(legacyGames)).containsExactly(initial);
+                jdbc.update("UPDATE games SET content_version_id = NULL WHERE id = ?", legacyWeeklyGame);
+                assertThat(bootstrap().run().pinnedGames()).isEqualTo(1);
+                assertThat(pinnedVersions(List.of(legacyWeeklyGame))).containsExactly(initial);
+                assertThat(versionCount()).isEqualTo(versionsBefore + 1);
+            }
+        } finally {
+            jdbc.update("UPDATE reaction_templates SET body = ? WHERE code = ?", body, code);
+        }
+    }
+
+    private static int versionCount() {
+        return jdbc.queryForObject("SELECT count(*) FROM content_versions", Integer.class);
+    }
+
+    private static List<Long> pinnedVersions(List<Long> games) {
+        String ids = String.join(",", games.stream().map(String::valueOf).toList());
+        return jdbc.queryForList("SELECT DISTINCT content_version_id FROM games WHERE id IN (" + ids + ")", Long.class);
     }
 
     private static void seedLegacyRecord() {

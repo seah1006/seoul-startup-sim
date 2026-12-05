@@ -197,6 +197,7 @@ class EventFlowIntegrationTest {
 
     @Test
     @org.springframework.transaction.annotation.Transactional
+    @DisplayName("주간 도전 A를 끝낸 뒤 전환점·반응·순간을 관리자 편집해도 같은 주 B는 A와 같은 8분기를 기록하고, 새 일반 게임은 새 버전을 쓴다")
     void weeklyKeepsOriginalContentAcrossAdminChanges() throws Exception {
         var first = definitions.turningPoints().stream().filter(point -> point.data().get("options").size() == 3)
                 .filter(point -> EventEngine.tier(point).equals("MAJOR")).findFirst().orElseThrow();
@@ -218,43 +219,56 @@ class EventFlowIntegrationTest {
         jdbc.execute("TRUNCATE weekly_challenges CASCADE");
         long a = weekly.create(user, "weekly-a", week, null, null).gameId();
         assertEquals(frozenVersion, contentVersion(a));
-        var firstView = advanceFirst(a, user, "weekly-a");
-        assertEquals(first.code(), firstView.code());
 
+        // 편집 전에 A를 끝까지 진행하고 매각한다.
+        var playedA = play(a, user, "weekly-a");
+        ending.sell(a, user, "weekly-sale-a", repository.state(a, user).version());
+        assertEquals(first.code(), playedA.getFirst().turningPoint());
+        assertTrue(playedA.stream().anyMatch(q -> second.code().equals(q.turningPoint())));
+        assertTrue(playedA.stream().anyMatch(q -> q.result().moment() != null), "A에 순간이 한 번은 있어야 편집이 의미 있다");
+        assertTrue(playedA.stream().anyMatch(q -> q.result().reactions() != null && !q.result().reactions().isEmpty()));
+
+        // 관리자 API로 전환점 끄기·확률 0, 선택지 삭제, 모든 반응·순간 문구 변경.
         editPublishedContent(first, second);
         var live = (tools.jackson.databind.node.ObjectNode) definitions.raw(EventDefinitionRepository.Kind.TURNING_POINT, first.id()).data();
-        var options = (tools.jackson.databind.node.ArrayNode) live.get("options");
-        options.remove(2);
-        saveThroughAdmin(first.id(), live);
-        long removed = firstView.options().get(2).optionId();
-        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM turning_point_options WHERE id = ?", Integer.class, removed));
+        ((tools.jackson.databind.node.ArrayNode) live.get("options")).remove(2);
+        saveThroughAdmin("turning-points", first.id(), live);
+        for (var reaction : definitions.reactions()) {
+            var data = (tools.jackson.databind.node.ObjectNode) reaction.data();
+            data.put("text", data.get("text").asString() + " (편집)");
+            saveThroughAdmin("reactions", reaction.id(), data);
+        }
+        for (var moment : definitions.moments()) {
+            var data = (tools.jackson.databind.node.ObjectNode) moment.data();
+            data.put("successText", data.get("successText").asString() + " (편집)");
+            data.put("failText", data.get("failText").asString() + " (편집)");
+            saveThroughAdmin("moments", moment.id(), data);
+        }
+        long edited = jdbc.queryForObject("SELECT latest_content_version_id()", Long.class);
+        assertTrue(edited > frozenVersion);
 
         long otherUser = auth.create().userId();
         long b = weekly.create(otherUser, "weekly-b", week, null, null).gameId();
         assertEquals(frozenVersion, contentVersion(b));
-        var secondView = advanceFirst(b, otherUser, "weekly-b");
-        assertEquals(firstView.options(), secondView.options());
-        assertEquals(firstView.code(), secondView.code());
-        assertEquals(firstView.title(), secondView.title());
-        assertEquals(firstView.description(), secondView.description());
-        var chosenA = points.choose(a, user, "weekly-a-first", removed);
-        var chosenB = points.choose(b, otherUser, "weekly-b-first", removed);
-        assertEquals(chosenA.success(), chosenB.success());
-        assertEquals(chosenA.resultText(), chosenB.resultText());
-        assertEquals(chosenA.effects(), chosenB.effects());
-        assertEquals(repository.turns(a, user), repository.turns(b, otherUser));
-        assertEquals(play(a, user, "weekly-a"), play(b, otherUser, "weekly-b"));
-        ending.sell(a, user, "weekly-sale-a", repository.state(a, user).version());
+        var playedB = play(b, otherUser, "weekly-b");
         ending.sell(b, otherUser, "weekly-sale-b", repository.state(b, otherUser).version());
+        // 분기 결산(반응·순간 문구 포함)·사건·선택 결과·엔딩이 모두 같다.
+        assertEquals(playedA, playedB);
+        assertEquals(repository.turns(a, user), repository.turns(b, otherUser));
+        String fired = "SELECT turn, definition_rev, payload::text, chosen_option_id, success FROM game_turning_points WHERE game_id = ? ORDER BY turn";
+        assertEquals(jdbc.queryForList(fired, a), jdbc.queryForList(fired, b));
         String outcome = "SELECT ending_type, survived_quarters, total_profit, best_quarter_profit, shop_count, sale_value, mission_achieved FROM game_records WHERE game_id = ?";
         assertEquals(jdbc.queryForMap(outcome, a), jdbc.queryForMap(outcome, b));
 
+        // 편집 뒤 새 일반 게임은 새 버전을 쓴다: 꺼진 사건이 없고 편집한 문구가 들어 있다.
         long fresh = game(20261118);
-        assertTrue(contentVersion(fresh) > frozenVersion);
-        assertTrue(versions.get(contentVersion(fresh)).turningPoints().stream().noneMatch(p -> p.code().equals(first.code())));
+        assertEquals(edited, contentVersion(fresh));
+        var content = versions.get(contentVersion(fresh));
+        assertTrue(content.turningPoints().stream().noneMatch(p -> p.code().equals(first.code())));
+        assertTrue(content.reactions().stream().allMatch(r -> r.data().get("text").asString().endsWith(" (편집)")));
+        assertTrue(content.moments().stream().allMatch(m -> m.data().get("successText").asString().endsWith(" (편집)")));
         assertNull(advanceFirst(fresh, user, "fresh"));
     }
-
     private TurningPointService.View advanceFirst(long id, long player, String key) {
         var state = repository.state(id, player);
         games.decision(id, player, 0, new GameTypes.Decision(GameTypes.Price.HIGH, 9, 2, 0, GameTypes.Activity.values()[0]));
@@ -284,11 +298,11 @@ class EventFlowIntegrationTest {
         current.put("baseProbability", 0);
         current.put("probMin", 0);
         current.put("probMax", 0);
-        saveThroughAdmin(second.id(), current);
+        saveThroughAdmin("turning-points", second.id(), current);
     }
 
-    private void saveThroughAdmin(long id, tools.jackson.databind.JsonNode definition) throws Exception {
-        adminMvc().perform(post("/admin/turning-points/{id}", id).param("definition", json.writeValueAsString(definition))
+    private void saveThroughAdmin(String path, long id, tools.jackson.databind.JsonNode definition) throws Exception {
+        adminMvc().perform(post("/admin/{path}/{id}", path, id).param("definition", json.writeValueAsString(definition))
                 .with(user("admin").roles("ADMIN")).with(csrf())).andExpect(status().is3xxRedirection());
     }
 
