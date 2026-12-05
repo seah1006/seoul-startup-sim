@@ -6,7 +6,6 @@ import { money, quarterLabel } from '../components/ResultCard';
 import {
   lookupFailed,
   reportedPopulationRank,
-  reportedShopCount,
   useComparisonArea,
   useShopAreaReport,
   type Lookup,
@@ -54,8 +53,8 @@ function getValues(
   const missing: LookupValue<number> = typeof report === 'object' ? null : report;
   return {
     sales: metric?.quarterSales ?? missing,
-    stores: reportedShopCount(metric?.storeCount) ?? missing,
-    franchises: reportedShopCount(metric?.franchiseCount) ?? missing,
+    stores: metric?.storeCount ?? missing,
+    franchises: metric?.franchiseCount ?? missing,
     opening: metric?.openingRatePct ?? missing,
     closing: metric?.closingRatePct ?? missing,
     population: data ? reportedPopulationRank(data) : missing,

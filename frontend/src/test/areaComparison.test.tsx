@@ -127,8 +127,8 @@ describe('상권 두 곳 비교', () => {
         floatingPopulationTopPct: null,
         industries: report.industries.map((row) => ({
           ...row,
-          storeCount: 0,
-          franchiseCount: 0,
+          storeCount: null,
+          franchiseCount: null,
           openingRatePct: null,
           closingRatePct: null,
           quarterSales: null,
@@ -155,37 +155,49 @@ describe('상권 두 곳 비교', () => {
     expect(within(firstReceipt()).queryByText('추정치')).not.toBeInTheDocument();
   });
 
-  it('개별 점포 지표의 모호한 0과 원자료 없는 1% 순위만 가리고 차이에서도 제외한다', async () => {
-    const getReport = api.report;
-    vi.spyOn(api, 'report').mockImplementation(async (code, quarter) => {
-      const data = await getReport(code, quarter);
-      const isFirst = code === mangwon.areaCode;
-      return {
-        ...data,
-        floatingPopulation: isFirst ? null : 0,
-        floatingPopulationTopPct: isFirst ? 1 : 90,
-        industries: data.industries.map((row) => ({
-          ...row,
-          storeCount: isFirst ? 10 : 0,
-          franchiseCount: isFirst ? 0 : 8,
-          openingRatePct: isFirst ? 0 : 3,
-        })),
-      };
-    });
-    await setUp();
-    await pick();
-    await waitFor(() => expect(cell(secondReceipt(), '프랜차이즈 수')).toHaveTextContent('8곳'));
-    expect(cell(firstReceipt(), '점포 수')).toHaveTextContent('10곳');
-    expect(cell(firstReceipt(), '프랜차이즈 수')).toHaveTextContent('자료 없음');
-    expect(cell(secondReceipt(), '점포 수')).toHaveTextContent('자료 없음');
-    expect(cell(firstReceipt(), '유동인구 순위')).toHaveTextContent('자료 없음');
-    expect(cell(secondReceipt(), '유동인구 순위')).toHaveTextContent('서울 상위 90%');
-    for (const label of ['점포 수', '프랜차이즈 수', '유동인구 순위']) {
-      expect(cell(difference(), label)).toHaveTextContent('자료 없음');
-    }
-    expect(cell(firstReceipt(), '개업률')).toHaveTextContent('0%');
-    expect(cell(difference(), '개업률')).toHaveTextContent('+3%p');
-  });
+  it.each([
+    { first: 10, second: 0, expectedDifference: '-10곳' },
+    { first: 0, second: 0, expectedDifference: '0곳' },
+    { first: 10, second: null, expectedDifference: '자료 없음' },
+  ])(
+    '점포 $first / $second 비교에서 0과 누락을 구분한다',
+    async ({ first, second, expectedDifference }) => {
+      const getReport = api.report;
+      vi.spyOn(api, 'report').mockImplementation(async (code, quarter) => {
+        const data = await getReport(code, quarter);
+        const isFirst = code === mangwon.areaCode;
+        return {
+          ...data,
+          floatingPopulation: isFirst ? null : 0,
+          floatingPopulationTopPct: isFirst ? 1 : 90,
+          industries: data.industries.map((row) => ({
+            ...row,
+            storeCount: isFirst ? first : second,
+            franchiseCount: isFirst ? null : 0,
+            openingRatePct: isFirst ? 0 : 3,
+          })),
+        };
+      });
+      await setUp();
+      await pick();
+      await waitFor(() =>
+        expect(cell(secondReceipt(), '프랜차이즈 수')).toHaveTextContent(/^0곳$/),
+      );
+      expect(cell(firstReceipt(), '점포 수')).toHaveTextContent(`${first}곳`);
+      expect(cell(firstReceipt(), '프랜차이즈 수')).toHaveTextContent('자료 없음');
+      expect(cell(secondReceipt(), '점포 수')).toHaveTextContent(
+        second === null ? '자료 없음' : `${second}곳`,
+      );
+      expect(cell(difference(), '점포 수')).toHaveTextContent(expectedDifference);
+      expect(cell(firstReceipt(), '유동인구 순위')).toHaveTextContent('자료 없음');
+      expect(cell(secondReceipt(), '유동인구 순위')).toHaveTextContent('서울 상위 90%');
+      for (const label of ['프랜차이즈 수', '유동인구 순위']) {
+        expect(cell(difference(), label)).toHaveTextContent('자료 없음');
+      }
+      expect(cell(firstReceipt(), '개업률')).toHaveTextContent('0%');
+      expect(cell(difference(), '개업률')).toHaveTextContent('+3%p');
+    },
+  );
 
   it.each([
     { area: mangwon, resource: '리포트' },

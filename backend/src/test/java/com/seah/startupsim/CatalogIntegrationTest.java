@@ -91,6 +91,64 @@ class CatalogIntegrationTest {
         for(int i=1;i<=10;i++) assertTrue(!mappings.smallCodes(String.format("CS100%03d",i)).isEmpty());
     }
     @Test
+    @DisplayName("상권 리포트 JSON에서 점포 행 부재, 집계된 0, 개별 필드 누락을 구별한다")
+    void reportDistinguishesMissingFromZero() throws Exception {
+        area("a"); area("b");
+        // 테스트 데이터 임의 지정: a는 조회 상권, 같은 자치구의 b는 추정 평균의 표본이다.
+        long salesVersion = jdbc.queryForObject("INSERT INTO data_versions(source,period,status) VALUES ('seoul-area-sales','20262','ACTIVE') RETURNING id", Long.class);
+        long storesVersion = jdbc.queryForObject("INSERT INTO data_versions(source,period,status) VALUES ('seoul-area-stores','20262','ACTIVE') RETURNING id", Long.class);
+        jdbc.update("""
+                INSERT INTO area_stores_q(quarter,area_code,service_code,store_count,franchise_count,opening_rate,closing_rate,version_id)
+                VALUES ('20262','a','CS100002',0,0,0,0,?), ('20262','a','CS100003',2,NULL,NULL,0,?),
+                       ('20262','b','CS100002',4,NULL,NULL,NULL,?), ('20262','b','CS100004',4,NULL,NULL,NULL,?)
+                """, storesVersion, storesVersion, storesVersion, storesVersion);
+        jdbc.update("""
+                INSERT INTO area_sales_q(quarter,area_code,service_code,sales_amount,version_id)
+                VALUES ('20262','a','CS100001',0,?), ('20262','a','CS100004',NULL,?),
+                       ('20262','b','CS100002',4000,?), ('20262','b','CS100004',4000,?)
+                """, salesVersion, salesVersion, salesVersion, salesVersion);
+
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:"
+                + environment.getRequiredProperty("local.server.port") + "/api/areas/a/report?quarter=20262")).GET().build();
+        HttpResponse<String> response;
+        try (var client = HttpClient.newHttpClient()) {
+            response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+        assertEquals(200, response.statusCode());
+        var report = JsonMapper.builder().build().readTree(response.body());
+        var industries = report.path("industries");
+        assertEquals(4, industries.size());
+        var salesOnly = industries.get(0);
+        assertEquals("CS100001", salesOnly.path("serviceCode").asText());
+        var zero = industries.get(1);
+        assertEquals("CS100002", zero.path("serviceCode").asText());
+        for (String key : new String[]{"storeCount", "franchiseCount", "openingRatePct", "closingRatePct"}) {
+            assertTrue(salesOnly.path(key).isNull(), key);
+            assertTrue(zero.path(key).isIntegralNumber(), key);
+            assertEquals(0L, zero.path(key).asLong(), key);
+        }
+        assertTrue(salesOnly.path("quarterSales").isIntegralNumber());
+        assertEquals(0L, salesOnly.path("quarterSales").asLong());
+        assertTrue(salesOnly.path("salesEstimated").isBoolean());
+        assertEquals(false, salesOnly.path("salesEstimated").asBoolean());
+        assertTrue(zero.path("quarterSales").isIntegralNumber());
+        assertEquals(0L, zero.path("quarterSales").asLong());
+        assertTrue(zero.path("salesEstimated").asBoolean());
+
+        var partial = industries.get(2);
+        assertEquals("CS100003", partial.path("serviceCode").asText());
+        assertEquals(2L, partial.path("storeCount").asLong());
+        assertTrue(partial.path("franchiseCount").isNull());
+        var noEstimate = industries.get(3);
+        assertEquals("CS100004", noEstimate.path("serviceCode").asText());
+        assertTrue(noEstimate.path("storeCount").isNull());
+        assertTrue(noEstimate.path("quarterSales").isNull());
+        assertEquals(false, noEstimate.path("salesEstimated").asBoolean());
+        assertTrue(report.path("floatingPopulation").isNull());
+        assertTrue(report.path("floatingPopulationTopPct").isNull());
+    }
+
+    @Test
     @DisplayName("299m는 포함하고 301m는 제외하며 업종 필터와 최대 100건을 지킨다")
     void radius() {
         area("a"); jdbc.execute("TRUNCATE stores");

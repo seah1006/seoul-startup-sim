@@ -36,8 +36,8 @@ public class CatalogService {
                     AND a.district_code=(SELECT district_code FROM trade_areas WHERE area_code=?)
                     GROUP BY x.service_code
                 )
-                SELECT i.service_code AS "serviceCode",i.name,coalesce(t.store_count,0) AS "storeCount",
-                    coalesce(t.franchise_count,0) AS "franchiseCount",t.opening_rate AS "openingRatePct",
+                SELECT i.service_code AS "serviceCode",i.name,t.store_count AS "storeCount",
+                    t.franchise_count AS "franchiseCount",t.opening_rate AS "openingRatePct",
                     t.closing_rate AS "closingRatePct",
                     coalesce(x.sales_amount,round(d.per_store*t.store_count)::bigint) AS "quarterSales",
                     (x.sales_amount IS NULL AND d.per_store*t.store_count IS NOT NULL) AS "salesEstimated"
