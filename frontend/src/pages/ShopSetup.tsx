@@ -5,12 +5,7 @@ import type { Area, GameState, Industry, Stores } from '../api/types';
 import { formatDistance, money } from '../components/ResultCard';
 import { AreaMap } from '../components/AreaMap';
 import { AreaComparison } from './AreaComparison';
-import {
-  lookupFailed,
-  reportedPopulationRank,
-  reportedShopCount,
-  useShopAreaReport,
-} from './shopAreaData';
+import { lookupFailed, reportedPopulationRank, useShopAreaReport } from './shopAreaData';
 export default function ShopSetup({
   game,
   onGame,
@@ -62,8 +57,8 @@ export default function ShopSetup({
   }, [area, position, service]);
   const metric = report?.industries.find((i) => i.serviceCode === service);
   const populationRank = report ? reportedPopulationRank(report) : null;
-  const storeCount = reportedShopCount(metric?.storeCount);
-  const franchiseCount = reportedShopCount(metric?.franchiseCount);
+  const storeCount = metric?.storeCount ?? null;
+  const franchiseCount = metric?.franchiseCount ?? null;
   function choose(a: Area) {
     setArea(a);
     setPosition(null);
@@ -196,7 +191,7 @@ export default function ShopSetup({
             </>
           )}
           {industrySelect}
-          {metric && (
+          {report && (
             <dl className="report-values">
               <div>
                 <dt>점포 / 프랜차이즈</dt>
@@ -212,13 +207,13 @@ export default function ShopSetup({
               <div>
                 <dt>개업률 / 폐업률</dt>
                 <dd>
-                  {metric.openingRatePct === null ? (
+                  {metric?.openingRatePct == null ? (
                     '자료 없음'
                   ) : (
                     <NumericText value={`${metric.openingRatePct}%`} />
                   )}{' '}
                   /{' '}
-                  {metric.closingRatePct === null ? (
+                  {metric?.closingRatePct == null ? (
                     '자료 없음'
                   ) : (
                     <NumericText value={`${metric.closingRatePct}%`} />
@@ -228,12 +223,12 @@ export default function ShopSetup({
               <div>
                 <dt>분기 매출</dt>
                 <dd>
-                  {metric.quarterSales === null ? (
+                  {metric?.quarterSales == null ? (
                     '자료 없음'
                   ) : (
                     <NumericText value={money(metric.quarterSales)} />
                   )}{' '}
-                  {metric.salesEstimated && <small>추정치</small>}
+                  {metric?.salesEstimated && <small>추정치</small>}
                 </dd>
               </div>
             </dl>

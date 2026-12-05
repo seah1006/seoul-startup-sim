@@ -38,11 +38,6 @@ export function useShopAreaReport(code: string | undefined, quarter: string) {
   return useLookup(useCallback(() => (code ? api.report(code, quarter) : null), [code, quarter]));
 }
 
-export function reportedShopCount(value: number | null | undefined) {
-  // CatalogService의 COALESCE 때문에 리포트의 0은 실제 0인지 미집계인지 구분할 수 없다.
-  return value === 0 ? null : (value ?? null);
-}
-
 export function reportedPopulationRank(report: Report) {
   // 원자료가 NULL인 행도 백엔드 순위 SQL에서는 상위권으로 나올 수 있다.
   return report.floatingPopulation == null ? null : (report.floatingPopulationTopPct ?? null);

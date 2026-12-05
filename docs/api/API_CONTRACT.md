@@ -1,4 +1,4 @@
-# API 계약 v1.5 (프론트엔드 ↔ 백엔드)
+# API 계약 v1.6 (프론트엔드 ↔ 백엔드)
 
 > 프론트엔드와 백엔드가 동시에 개발할 수 있도록 먼저 정한 계약입니다. 바꿀 때는 이 문서를 먼저 고치고 커밋합니다.
 > 기준 설계: `docs/DESIGN.md` 2~8장, 12장.
@@ -33,13 +33,13 @@
 - `GET /api/industries?playable=true` → `[{ serviceCode: "CS100010", name: "커피-음료", category: "FOOD", playable: true }]`
   - v1의 `playable`은 외식(FOOD) 10개이면서 매출 자료가 있는 업종
 
-### 상권 리포트
+### 상권 리포트 (v1.6, TASK-014)
 - `GET /api/areas/{areaCode}/report?quarter=20262` → 
   ```json
   {
     "areaCode": "3110xxx", "name": "망원동 상권", "quarter": "20262",
     "floatingPopulation": 433442,            // 길단위인구 분기 집계 (원본 단위 미공개, 화면에는 절대값 대신 아래 상위 비율 표시)
-  "floatingPopulationTopPct": 35,          // 같은 분기 서울 상권 중 길단위인구 상위 비율(1~100, 1이 가장 많음). 자료 없으면 null
+    "floatingPopulationTopPct": 35,          // 같은 분기 서울 상권 중 길단위인구 상위 비율(1~100, 1이 가장 많음). 자료 없으면 null
     "industries": [
       { "serviceCode": "CS100010", "name": "커피-음료",
         "storeCount": 42, "franchiseCount": 9, "openingRatePct": 3, "closingRatePct": 2,
@@ -49,6 +49,9 @@
   }
   ```
   - quarter 생략 시 가장 최신 ACTIVE 분기
+  - `industries`에는 해당 상권·분기에 점포 또는 매출 원자료 행이 있는 업종만 포함한다.
+  - `storeCount`, `franchiseCount`, `openingRatePct`, `closingRatePct`: 점포 원자료 행이 없거나 해당 필드가 비어 있으면 `null`, 원자료의 `0`은 그대로 반환한다. 각 필드는 독립적으로 판단한다.
+  - `quarterSales`: 실측을 우선한다. 실측이 없고 점포 수와 자치구 점포당 평균을 모두 알 수 있을 때만 두 값을 곱해 추정한다. 실측·추정 모두 없으면 `null`이다. `salesEstimated`는 추정치를 반환했을 때만 `true`다(추정치가 `0`인 경우 포함).
 - `GET /api/areas/{areaCode}/stores?serviceCode=CS100010&lng=126.905&lat=37.556&radius=300`
   → `{ "count": 12, "stores": [{ "storeId", "name", "lng", "lat", "distanceM" }] }`
   - 실제 상호는 **사실 정보로만** 표시 (AGENTS.md 규칙 6). 최대 100건.

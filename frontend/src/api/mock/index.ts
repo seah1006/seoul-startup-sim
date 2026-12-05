@@ -753,15 +753,20 @@ export async function mockRequest<T>(
             quarter: query.get('quarter') || '20231',
             floatingPopulation: 433442,
             floatingPopulationTopPct: 35,
-            industries: industries.map((i) => ({
-              ...i,
-              storeCount: 42,
-              franchiseCount: 9,
-              openingRatePct: 3,
-              closingRatePct: 2,
-              quarterSales: 1820000000,
-              salesEstimated: true,
-            })),
+            industries: industries.map((i) => {
+              // 목 데이터 임의 지정: 집계가 0인 업종과 매출만 집계된 업종을 제공한다.
+              const zeroStores = i.serviceCode === 'CS100001';
+              const salesOnly = i.serviceCode === 'CS100002';
+              return {
+                ...i,
+                storeCount: salesOnly ? null : zeroStores ? 0 : 42,
+                franchiseCount: salesOnly ? null : zeroStores ? 0 : 9,
+                openingRatePct: salesOnly ? null : zeroStores ? 0 : 3,
+                closingRatePct: salesOnly ? null : zeroStores ? 0 : 2,
+                quarterSales: zeroStores ? 0 : 1820000000,
+                salesEstimated: !salesOnly,
+              };
+            }),
           } satisfies Report;
         else if (path.endsWith('/stores')) {
           const lng = Number(query.get('lng'));
