@@ -53,6 +53,9 @@ class EndingIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired GuestAuth auth;
     @Autowired GameService games;
+    @Autowired WeeklyService weekly;
+    @Autowired GameRecordRepository gameRecords;
+    @Autowired com.seah.startupsim.ranking.RankingRepository rankings;
     @Autowired GameRepository repository;
     @Autowired AdvanceService advance;
     @Autowired EndingService sell;
@@ -66,7 +69,7 @@ class EndingIntegrationTest {
     @BeforeEach
     void fixture() {
         jdbc.execute("TRUNCATE turning_points, turning_point_options, reaction_templates, moment_templates CASCADE");
-        jdbc.execute("TRUNCATE users, trade_areas, data_versions, stores CASCADE");
+        jdbc.execute("TRUNCATE users, trade_areas, data_versions, stores, weekly_challenges CASCADE");
         var guest = auth.create();
         user = guest.userId();
         token = guest.guestToken();
@@ -457,7 +460,7 @@ class EndingIntegrationTest {
                 .andExpect(jsonPath("$.shareUrl").value("/share/" + id))
                 .andReturn().getResponse().getContentAsString();
         assertEquals(List.of("gameId", "endingType", "ownerName", "shopName", "areaName", "serviceName", "survivedQuarters",
-                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission", "challenge", "challengeComparison", "challengeable"),
+                "totalProfit", "bestQuarterProfit", "shopCount", "shareUrl", "mission", "challenge", "challengeComparison", "challengeable", "weekly", "weeklyRank"),
                 List.copyOf(json.readTree(body).propertyNames()));
     }
     @Test
@@ -521,5 +524,169 @@ class EndingIntegrationTest {
     void rankingDateUsesKst() {
         assertEquals(LocalDate.parse("2026-11-18"), GameRecordRepository.rankingDate(Instant.parse("2026-11-18T14:50:00Z")));
         assertEquals(LocalDate.parse("2026-11-19"), GameRecordRepository.rankingDate(Instant.parse("2026-11-18T15:10:00Z")));
+    }
+    @Test
+    void weeklyGenerationIsDeterministicAndConcurrentRequestsCreateOneWeek() throws Exception {
+        jdbc.update("UPDATE trade_areas SET centroid = ST_SetSRID(ST_MakePoint(129,39),4326)");
+        var ready = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var futures = java.util.stream.IntStream.range(0, 4).mapToObj(i -> pool.submit(() -> {
+                ready.await();
+                return weekly.preview();
+            })).toList();
+            ready.countDown();
+            for (var future : futures) assertEquals(futures.getFirst().get(), future.get());
+        }
+        var week = weekly.currentWeek();
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM weekly_challenges", Integer.class));
+        assertTrue(jdbc.queryForObject("""
+                SELECT ST_Contains(a.geom, w.geom) FROM weekly_challenges w JOIN trade_areas a USING (area_code)
+                """, Boolean.class));
+        String fingerprint = weeklyFingerprint(week);
+        jdbc.execute("TRUNCATE weekly_challenges CASCADE");
+        weekly.ensure(week);
+        assertEquals(fingerprint, weeklyFingerprint(week));
+        weekly.ensure(week.plusWeeks(1));
+        assertFalse(fingerprint.equals(weeklyFingerprint(week.plusWeeks(1))));
+    }
+
+    private String weeklyFingerprint(LocalDate week) {
+        return jdbc.queryForObject("""
+                SELECT (to_jsonb(w) - 'created_at' - 'week_start')::text FROM weekly_challenges w WHERE week_start = ?
+                """, String.class, week);
+    }
+
+    @Test
+    void weeklyReplayKeepsCompetitionAreaSettingsAndPinsAfterUpdates() {
+        jdbc.update("""
+                INSERT INTO stores (store_id, small_code, geom, snapshot)
+                SELECT 'weekly-near', sbiz_small_code, ST_SetSRID(ST_MakePoint(127,38),4326), 'fixture'
+                FROM industry_mappings WHERE service_code = 'CS100010' AND match_type <> 'NONE' LIMIT 1
+                """);
+        // 넓이가 같지 않은 이웃 상권의 자치구 평균으로 2분기 매출을 대체한다.
+        jdbc.update("""
+                INSERT INTO trade_areas (area_code, name, district_code, geom, centroid)
+                SELECT 'B', '테스트 인근 상권', district_code, geom, centroid FROM trade_areas WHERE area_code = 'A'
+                """);
+        jdbc.update("UPDATE area_sales_q SET area_code = 'B' WHERE quarter = '20232'");
+        jdbc.update("UPDATE area_stores_q SET area_code = 'B' WHERE quarter = '20232'");
+        var first = weekly.create(user, "first", null, null);
+        assertEquals(1, first.shop().rivalCount());
+        var firstResults = new java.util.ArrayList<QuarterOutcome>();
+        while (repository.state(first.gameId(), user).status().equals("PLAYING")) {
+            firstResults.add(next(first.gameId(), "first-" + firstResults.size()).result());
+        }
+        jdbc.update("DELETE FROM stores");
+        jdbc.update("UPDATE trade_areas SET name = '변경', district_code = '11110', area_type_name = '변경'");
+        jdbc.update("UPDATE data_versions SET status = 'READY' WHERE id = 100");
+        jdbc.update("INSERT INTO data_versions (id, source, status) VALUES (101, 'fixture', 'ACTIVE')");
+        jdbc.update("UPDATE game_settings SET value = '1'::jsonb WHERE key = 'initialCapital'");
+        try {
+            var another = auth.create();
+            var second = weekly.create(another.userId(), "second", null, null);
+            assertEquals(first.owner(), second.owner());
+            assertEquals(first.shop(), second.shop());
+            assertEquals(first.cash(), second.cash());
+            assertEquals(List.of(100L), jdbc.queryForList("SELECT version_id FROM game_data_pins WHERE game_id = ?", Long.class, second.gameId()));
+            var secondResults = new java.util.ArrayList<QuarterOutcome>();
+            while (repository.state(second.gameId(), another.userId()).status().equals("PLAYING")) {
+                var state = repository.state(second.gameId(), another.userId());
+                games.decision(state.gameId(), another.userId(), state.currentTurn(), new GameTypes.Decision(
+                        GameTypes.Price.NORMAL, 10, 2, 1000000, GameTypes.Activity.MENU_DEV));
+                secondResults.add(advance.advance(state.gameId(), another.userId(), "second-" + state.currentTurn(), state.version()).result());
+            }
+            assertTrue(firstResults.size() >= 2, "대체 매출 분기까지 진행해야 한다");
+            assertEquals(firstResults, secondResults);
+            assertEquals(gameRecords.summary(first.gameId()).totalProfit(), gameRecords.summary(second.gameId()).totalProfit());
+            assertEquals(1, gameRecords.summary(second.gameId()).weeklyRank());
+        } finally {
+            jdbc.update("UPDATE game_settings SET value = '50000000'::jsonb WHERE key = 'initialCapital'");
+        }
+    }
+
+    @Test
+    void weeklyHttpValidatesNamesWeekAndAuthenticationAndReplaysKey() throws Exception {
+        var mvc = MockMvcBuilders.webAppContextSetup(context).apply(SecurityMockMvcConfigurers.springSecurity()).build();
+        String week = weekly.currentWeek().toString();
+        mvc.perform(get("/api/weekly")).andExpect(status().isOk()).andExpect(jsonPath("$.weekStart").value(week));
+        mvc.perform(post("/api/weekly").header("Idempotency-Key", "test").contentType("application/json").content("{}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/weekly").header("X-Guest-Token", token).contentType("application/json").content("{}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/weekly").header("X-Guest-Token", token).header("Idempotency-Key", "test")
+                .contentType("application/json").content(json.writeValueAsString(java.util.Map.of("shopName", "가".repeat(81)))))
+                .andExpect(status().isBadRequest());
+        var request = post("/api/weekly").header("Authorization", "Bearer " + token).header("Idempotency-Key", "test")
+                .contentType("application/json").content("{}");
+        String response = mvc.perform(request).andExpect(status().isCreated()).andExpect(jsonPath("$.weekly.weekStart").value(week))
+                .andExpect(jsonPath("$.pendingDecision").value(true)).andReturn().getResponse().getContentAsString();
+        assertEquals(response, mvc.perform(request).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(get("/api/weekly/rankings")).andExpect(status().isOk()).andExpect(jsonPath("$.entries").isEmpty());
+        mvc.perform(get("/api/weekly/rankings").param("week", weekly.currentWeek().minusWeeks(3).toString())).andExpect(status().isOk());
+        mvc.perform(get("/api/weekly/rankings").param("week", weekly.currentWeek().minusWeeks(4).toString())).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/weekly/rankings").param("week", weekly.currentWeek().plusDays(1).toString())).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void weeklyRanksOnlyBestCompletedRecordPerUserWithAllScoreTiebreakers() {
+        long low = weeklyRecord(user, 3, 90, 60, 4);
+        long best = weeklyRecord(user, 4, 10, 5, 2);
+        long bestQuarter = weeklyRecord(auth.create().userId(), 4, 10, 7, 1);
+        long profit = weeklyRecord(auth.create().userId(), 4, 11, 4, 1);
+        long tie = weeklyRecord(auth.create().userId(), 4, 10, 5, 2);
+        long shops = weeklyRecord(auth.create().userId(), 4, 10, 5, 3);
+        weekly.create(auth.create().userId(), "not-ended", null, null);
+        var entries = weekly.rankings(null, null).entries();
+        assertEquals(List.of(profit, bestQuarter, shops, best, tie), entries.stream().map(e -> e.gameId()).toList());
+        assertEquals(List.of(1, 2, 3, 4, 4), entries.stream().map(e -> e.rank()).toList());
+        assertEquals(6, weekly.preview().recordCount());
+        assertEquals(profit, weekly.preview().leader().gameId());
+        assertNull(gameRecords.summary(low).weeklyRank());
+        assertEquals(4, gameRecords.summary(best).weeklyRank());
+    }
+
+    private long weeklyRecord(long player, int survival, long profit, long best, int shops) {
+        long id = weekly.create(player, UUID.randomUUID().toString(), null, null).gameId();
+        jdbc.update("UPDATE games SET status = 'ENDED', ending_type = 'SOLD' WHERE id = ?", id);
+        gameRecords.insert(id, "SOLD", 0L, Instant.now());
+        jdbc.update("""
+                UPDATE game_records SET survived_quarters = ?, total_profit = ?, best_quarter_profit = ?, shop_count = ?
+                WHERE game_id = ?
+                """, survival, profit, best, shops, id);
+        return id;
+    }
+
+    @Test
+    void rankingLinksOnlyExposeActiveRecordPostsInEveryRankingKind() {
+        long id = weeklyRecord(user, 4, 10, 5, 1);
+        Instant now = Instant.now();
+        rankingBatch.refresh(now);
+        assertRankingPost(now, id, null);
+        long postId = jdbc.queryForObject("""
+                INSERT INTO posts (category, title, content, author_id, game_id, ending_type, service_code, service_name,
+                        area_code, area_name, shop_name, owner_name, survived_quarters, total_profit)
+                SELECT 'RECORD', '공개 후기', '기록을 남겨요.', user_id, game_id, ending_type, service_code, service_name,
+                       area_code, area_name, shop_name, owner_name, survived_quarters, total_profit
+                FROM game_records WHERE game_id = ? RETURNING id
+                """, Long.class, id);
+        assertRankingPost(now, id, postId);
+        jdbc.update("UPDATE posts SET status = 'HIDDEN', hidden_at = now() WHERE id = ?", postId);
+        assertRankingPost(now, id, null);
+        jdbc.update("UPDATE posts SET status = 'DELETED', deleted_at = now() WHERE id = ?", postId);
+        assertRankingPost(now, id, null);
+    }
+
+    private void assertRankingPost(Instant now, long id, Long expected) {
+        var date = GameRecordRepository.rankingDate(now);
+        var kind = com.seah.startupsim.ranking.RankingKind.class;
+        var keys = List.of("", "CS100010", "A");
+        for (var value : kind.getEnumConstants()) {
+            var entry = rankings.entries(date, value, keys.get(value.ordinal()), 10).getFirst();
+            assertEquals(id, entry.gameId());
+            assertEquals(expected, entry.recordPostId());
+        }
+        var entry = weekly.rankings(null, null).entries().getFirst();
+        assertEquals(id, entry.gameId());
+        assertEquals(expected, entry.recordPostId());
     }
 }

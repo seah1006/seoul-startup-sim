@@ -2,6 +2,7 @@ import { PopularBoardPosts } from '../components/BoardEntry';
 import { Link } from 'react-router-dom';
 import { useMock } from '../api/client';
 import { RankingPreview } from '../components/Rankings';
+import { WeeklyCard } from './Weekly';
 export default function Home() {
   const saved = localStorage.getItem(useMock ? 'sss-last-mock' : 'sss-last-real');
   return (
@@ -18,6 +19,7 @@ export default function Home() {
           </Link>
         )}
       </section>
+      <WeeklyCard />
       <section className="grid home-columns">
         <RankingPreview />
 

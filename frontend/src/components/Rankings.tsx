@@ -9,9 +9,15 @@ export function rankingDates(now = new Date()) {
     new Date(now.getTime() + 9 * 3600000 - i * 86400000).toISOString().slice(0, 10),
   );
 }
-function RankingTable({ data }: { data: Rankings }) {
+export function RankingTable({
+  data,
+  empty = '이 날짜의 창업 기록이 아직 없어요.',
+}: {
+  data: Pick<Rankings, 'entries'>;
+  empty?: string;
+}) {
   return !data.entries.length ? (
-    <p>이 날짜의 창업 기록이 아직 없어요.</p>
+    <p>{empty}</p>
   ) : (
     <div className="table-scroll">
       <table className="ranking-table">
@@ -23,17 +29,30 @@ function RankingTable({ data }: { data: Rankings }) {
             <th>생존</th>
             <th>누적 순이익</th>
             <th>목표</th>
-            <th>도전</th>
+            <th>링크</th>
           </tr>
         </thead>
         <tbody>
           {data.entries.map((e) => (
-            <tr key={e.gameId} className="rank-row">
+            <tr
+              key={e.gameId}
+              className="rank-row rank-linked"
+              onClick={(event) => {
+                if (event.target instanceof Element && !event.target.closest('a'))
+                  window.location.assign(`/share/${e.gameId}`);
+              }}
+            >
               <td className="rk-rank">
                 <NumericText value={e.rank} />위
               </td>
               <td className="rk-owner">
-                {e.ownerName}
+                <a
+                  className="ranking-share"
+                  href={`/share/${e.gameId}`}
+                  aria-label={`${e.ownerName}의 공유 기록`}
+                >
+                  {e.ownerName}
+                </a>
                 <br />
                 <small>
                   {e.shopName} · {e.nickname}
@@ -64,7 +83,12 @@ function RankingTable({ data }: { data: Rankings }) {
                   '목표 없음'
                 )}
               </td>
-              <td>
+              <td className="ranking-links">
+                {e.recordPostId != null && (
+                  <Link className="button" to={`/board/posts/${e.recordPostId}`}>
+                    인증글
+                  </Link>
+                )}
                 {e.challengeable && (
                   <Link className="button" to={`/challenge/${e.gameId}`}>
                     같은 조건으로 도전

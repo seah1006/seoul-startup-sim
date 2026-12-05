@@ -9,6 +9,7 @@ import Home from './pages/Home';
 import NewOwner from './pages/NewOwner';
 import Game from './pages/GamePage';
 import Challenge from './pages/Challenge';
+import Weekly from './pages/Weekly';
 function AppShell() {
   return (
     <>
@@ -59,6 +60,7 @@ function AppShell() {
             }
           />
           <Route path="/rankings" element={<RankingsScreen />} />
+          <Route path="/weekly" element={<Weekly />} />
           <Route path="/new" element={<NewOwner />} />
           <Route path="/challenge/:id" element={<Challenge />} />
           <Route path="/games/:id" element={<Game />} />

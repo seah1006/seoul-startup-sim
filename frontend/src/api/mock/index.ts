@@ -1,3 +1,6 @@
+import { weekDates } from '../../week';
+import { mockRecordPostId } from './board';
+import { mockUser } from './auth';
 import { money } from '../../components/ResultCard';
 import type { ChallengePreview, Mission, MissionState } from '../types';
 import type {
@@ -18,6 +21,7 @@ import type {
   RecordSnapshot,
   GameSummary,
   RankingEntry,
+  WeeklyPreview,
 } from '../types';
 export const missions: Mission[] = [
   {
@@ -320,6 +324,7 @@ function load(): Record<
     turns: QuarterResult[];
     decision?: Decision;
     shopCount?: number;
+    weeklyUser?: number;
     initialOwner?: GameState['owner'];
     keys: Record<string, { path: string; result: unknown }>;
   }
@@ -333,6 +338,67 @@ function load(): Record<
 function save(db: ReturnType<typeof load>) {
   localStorage.setItem(storageKey, JSON.stringify(db));
 }
+function weeklyEntries(db: ReturnType<typeof load>, week: string): RankingEntry[] {
+  const scored = Object.values(db).flatMap(
+    ({ game, weeklyUser, initialOwner, turns, shopCount }) => {
+      if (game.weekly?.weekStart !== week || !game.endingType || !game.shop) return [];
+      const entry: RankingEntry = {
+        rank: 0,
+        gameId: game.gameId,
+        nickname: '연습 사장님',
+        ownerName: game.owner.name,
+        shopName: game.shop.shopName,
+        areaName: game.shop.areaName,
+        serviceName: game.shop.serviceName,
+        endingType: game.endingType,
+        survivedQuarters: turns.length,
+        totalProfit: turns.reduce((sum, turn) => sum + turn.profit, 0),
+        missionCode: game.mission.code,
+        missionTitle: game.mission.title,
+        missionAchieved: game.mission.achieved,
+        challengeable: Boolean(initialOwner),
+        recordPostId: mockRecordPostId(game.gameId),
+      };
+      return [
+        {
+          entry,
+          user: weeklyUser ?? 1,
+          best: turns.length ? Math.max(...turns.map((turn) => turn.profit)) : 0,
+          shops: shopCount ?? 1,
+        },
+      ];
+    },
+  );
+  const compare = (a: (typeof scored)[number], b: (typeof scored)[number]) =>
+    b.entry.survivedQuarters - a.entry.survivedQuarters ||
+    b.entry.totalProfit - a.entry.totalProfit ||
+    b.best - a.best ||
+    b.shops - a.shops;
+  const known = new Set<number>();
+  const best = scored
+    .sort((a, b) => compare(a, b) || a.entry.gameId - b.entry.gameId)
+    .filter((result) => {
+      if (known.has(result.user)) return false;
+      known.add(result.user);
+      return true;
+    });
+  return best
+    .map((result, i) => ({
+      ...result.entry,
+      rank: i && compare(result, best[i - 1]) === 0 ? 0 : i + 1,
+    }))
+    .map((entry, i, all) => ({
+      ...entry,
+      rank:
+        entry.rank ||
+        all
+          .slice(0, i)
+          .reverse()
+          .find((prev) => prev.rank)?.rank ||
+        1,
+    }));
+}
+
 export function mockEndingRecord(id: number): RecordSnapshot | 'PLAYING' | undefined {
   const row = load()[id];
   if (!row) return demoRecords.find((record) => record.gameId === id);
@@ -359,9 +425,11 @@ export async function mockRequest<T>(
   method: string,
   body?: unknown,
   key?: string,
+  token: string | null = null,
 ): Promise<T> {
   const db = load();
   for (const row of Object.values(db)) {
+    row.game.weekly ??= null;
     row.game.mission ||= initialMission();
     row.game.mission.progress.label = missionLabel(
       row.game.mission.code,
@@ -372,6 +440,105 @@ export async function mockRequest<T>(
   const path = url.split('?')[0];
   const query = new URLSearchParams(url.split('?')[1]);
   let result: unknown;
+  if (path === '/weekly' || path === '/weekly/rankings') {
+    const dates = weekDates();
+    const weekStart = dates[0];
+    if (path.endsWith('/rankings')) {
+      const target = query.get('week') ?? weekStart;
+      const limit = Number(query.get('limit') ?? 50);
+      if (!dates.includes(target) || !Number.isInteger(limit) || limit < 1 || limit > 100)
+        throw Object.assign(new Error('주차 또는 조회 개수를 확인해 주세요.'), {
+          status: 400,
+          code: 'VALIDATION_FAILED',
+        });
+      return { weekStart: target, entries: weeklyEntries(db, target).slice(0, limit) } as T;
+    }
+    const seed = Number(weekStart.replaceAll('-', ''));
+    const area = areas[seed % areas.length];
+    const industry = industries[seed % industries.length];
+    const background = 'CULINARY';
+    const stats = candidates(background, seed)[seed % 3].stats;
+    const focusStats: Stat[] = ['cooking', 'service'];
+    const mission = missions[seed % missions.length];
+    const startQuarter = '20231';
+    if (method === 'GET') {
+      const preview: WeeklyPreview = {
+        weekStart,
+        weekEnd: new Date(Date.parse(weekStart) + 6 * 86400000).toISOString().slice(0, 10),
+        areaName: area.name,
+        serviceName: industry.name,
+        startQuarter,
+        mission,
+        background,
+        stats,
+        focusStats,
+        recordCount: Object.values(db).filter(
+          ({ game }) => game.weekly?.weekStart === weekStart && game.status === 'ENDED',
+        ).length,
+        leader: weeklyEntries(db, weekStart)[0] ?? null,
+      };
+      return preview as T;
+    }
+    const user = mockUser(token);
+    if (!user)
+      throw Object.assign(new Error('인증이 필요합니다.'), { status: 401, code: 'UNAUTHORIZED' });
+    const names = (body ?? {}) as { ownerName?: string; shopName?: string };
+    if (
+      !key?.trim() ||
+      key.length > 100 ||
+      (names.ownerName?.length ?? 0) > 40 ||
+      (names.shopName?.length ?? 0) > 80
+    )
+      throw Object.assign(new Error('이름 또는 요청 키를 확인해 주세요.'), {
+        status: 400,
+        code: 'VALIDATION_FAILED',
+      });
+    const requestKey = `weekly:${weekStart}:${user.userId}:${key}`;
+    const cached = Object.values(db).find((row) => row.keys[requestKey])?.keys[requestKey];
+    if (cached) return cached.result as T;
+    const gameId = Math.max(Date.now(), ...Object.keys(db).map((id) => Number(id) + 1));
+    const owner = {
+      name: names.ownerName?.trim() ? names.ownerName : '사장님',
+      background,
+      stats,
+      focusStats,
+    } as const;
+    const game: GameState = {
+      gameId,
+      version: 1,
+      status: 'PLAYING',
+      endingType: null,
+      currentTurn: 0,
+      startQuarter,
+      currentQuarter: startQuarter,
+      lastQuarter: '20262',
+      cash: 50000000,
+      owner,
+      weekly: { weekStart },
+      challenge: null,
+      mission: initialMission(mission.code),
+      shop: {
+        shopName: names.shopName?.trim() ? names.shopName : '우리 가게',
+        areaCode: area.areaCode,
+        areaName: area.name,
+        serviceCode: industry.serviceCode,
+        serviceName: industry.name,
+        ...area.centroid,
+        rivalCount: 3,
+      },
+      pendingDecision: true,
+      pendingTurningPoint: false,
+    };
+    db[gameId] = {
+      game,
+      initialOwner: owner,
+      turns: [],
+      weeklyUser: user.userId,
+      keys: { [requestKey]: { path, result: game } },
+    };
+    save(db);
+    return game as T;
+  }
   const challengeMatch = /^\/challenges\/(\d+)$/.exec(path);
   if (challengeMatch) {
     const sourceId = Number(challengeMatch[1]);
@@ -443,6 +610,7 @@ export async function mockRequest<T>(
       pendingDecision: true,
       pendingTurningPoint: false,
       challenge: preview.challenge,
+      weekly: null,
     };
     db[gameId] = { game, initialOwner, turns: [], keys: {} };
     source.keys[requestKey] = { path, result: game };
@@ -474,6 +642,7 @@ export async function mockRequest<T>(
           .filter(({ game }) => game.status === 'ENDED' && game.endingType !== null)
           .map<RankedRecord>(({ game, turns, initialOwner }) => ({
             challengeable: Boolean(initialOwner),
+            recordPostId: mockRecordPostId(game.gameId),
             rank: 0,
             gameId: game.gameId,
             missionCode: game.mission.code,
@@ -493,6 +662,7 @@ export async function mockRequest<T>(
           }));
         entries.push({
           challengeable: false,
+          recordPostId: mockRecordPostId(legacyRecord.gameId),
           gameId: legacyRecord.gameId,
           ownerName: legacyRecord.ownerName,
           shopName: legacyRecord.shopName,
@@ -613,6 +783,8 @@ export async function mockRequest<T>(
             code: 'NOT_FOUND',
           });
         const summary: GameSummary = {
+          weekly: null,
+          weeklyRank: null,
           challengeable: false,
           ...record,
           mission: id === legacyRecord.gameId ? null : initialMission(),
@@ -649,6 +821,7 @@ export async function mockRequest<T>(
           },
           shop: null,
           pendingTurningPoint: false,
+          weekly: null,
           pendingDecision: true,
         };
         db[gameId] = { game, initialOwner: structuredClone(game.owner), turns: [], keys: {} };
@@ -777,6 +950,12 @@ export async function mockRequest<T>(
           }
           result = {
             challengeable: Boolean(row.initialOwner),
+            weekly: row.game.weekly ?? null,
+            weeklyRank: row.game.weekly
+              ? (weeklyEntries(db, row.game.weekly.weekStart).find(
+                  (item) => item.gameId === row.game.gameId,
+                )?.rank ?? null)
+              : null,
             challenge: reference ?? null,
             challengeComparison,
             mission: row.game.mission,

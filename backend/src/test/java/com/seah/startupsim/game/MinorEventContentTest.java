@@ -55,6 +55,8 @@ class MinorEventContentTest {
         flyway.target("14.3").load().migrate();
         seedBeforeV15();
         flyway.target("15").load().migrate();
+        // V15 백필을 실제로 적용한 뒤 현재 복사 경로에 필요한 스키마를 적용한다.
+        flyway.target("16").load().migrate();
         minorRows = jdbc.queryForObject("SELECT count(*) FROM turning_points WHERE tier = 'MINOR'", Integer.class);
         // 저장소는 검증기를 통과한 정의만 돌려준다. 하나라도 빠지면 아래 개수 비교가 실패한다.
         minors = new EventDefinitionRepository(jdbc, JSON, VALIDATOR).turningPoints().stream()
@@ -134,7 +136,7 @@ class MinorEventContentTest {
     @Test
     void v15BackfillsOnlyGamesThatHaveNotSettled() {
         var repository = new GameRepository(jdbc, JSON);
-        var challenges = new ChallengeService(repository);
+        var challenges = new ChallengeService(repository, new ChallengeCopy(repository));
         var records = new GameRecordRepository(jdbc);
         var originalOwner = jdbc.queryForObject("SELECT user_id FROM games WHERE id = ?", Long.class, unplayed);
         var starter = repository.owner(unplayed);

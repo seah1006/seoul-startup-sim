@@ -2,6 +2,7 @@ package com.seah.startupsim.game;
 
 import com.seah.startupsim.game.GameResponses.ShopState;
 import com.seah.startupsim.game.GameResponses.State;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,14 +46,15 @@ public class GameRepository {
     Game game(long id, long user, boolean lock) {
         var games = jdbc.query("""
                 SELECT id, user_id, seed, start_quarter, last_quarter, current_turn, status,
-                       ending_type, version, cash, initial_capital, negative_quarters, settings::text, challenge_of
+                       ending_type, version, cash, initial_capital, negative_quarters, settings::text, challenge_of, weekly_of, weekly_market_of
                 FROM games WHERE id = ?
                 """ + (lock ? " FOR UPDATE" : ""), (row, index) -> new Game(row.getLong("id"),
                 row.getLong("user_id"), row.getLong("seed"), row.getString("start_quarter"),
                 row.getString("last_quarter"), row.getInt("current_turn"), row.getString("status"),
                 row.getString("ending_type"), row.getLong("version"), row.getLong("cash"),
                 row.getLong("initial_capital"), row.getInt("negative_quarters"),
-                settings(row.getString("settings")), (Long) row.getObject("challenge_of")), id);
+                settings(row.getString("settings")), (Long) row.getObject("challenge_of"),
+                row.getObject("weekly_of", LocalDate.class), row.getObject("weekly_market_of", LocalDate.class)), id);
         if (games.isEmpty()) {
             throw new GameException(404, "NOT_FOUND", "게임을 찾을 수 없습니다.");
         }
@@ -110,7 +112,8 @@ public class GameRepository {
         var source = game.challengeOf() == null ? null : ChallengeRecord.required(jdbc, game.challengeOf());
         return new State(id, game.version(), game.status(), game.endingType(), game.currentTurn(),
                 game.startQuarter(), game.lastQuarter(), quarter(game.startQuarter(), game.currentTurn()),
-                game.cash(), owner(id), shopState, pending, pendingTurningPoint(id), MissionRepository.state(jdbc, id), source == null ? null : source.challenge());
+                game.cash(), owner(id), shopState, pending, pendingTurningPoint(id), MissionRepository.state(jdbc, id), source == null ? null : source.challenge(),
+                GameResponses.Weekly.of(game.weeklyOf()));
     }
 
     public boolean pendingTurningPoint(long id) {

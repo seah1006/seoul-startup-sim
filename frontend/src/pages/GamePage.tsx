@@ -7,6 +7,7 @@ import { money, quarterLabel, ResultCard } from '../components/ResultCard';
 import { TurningPointCard, EndingScreen, SellButton } from '../components/GameMilestones';
 import ShopSetup from './ShopSetup';
 import History from './History';
+import { weekLabel } from '../week';
 export default function Game() {
   const { id } = useParams();
   const [game, setGame] = useState<GameState | null>(null);
@@ -52,6 +53,9 @@ export default function Game() {
   if (!game.shop) return <ShopSetup game={game} onGame={setGame} />;
   return (
     <>
+      {game.status === 'PLAYING' && game.weekly && (
+        <p className="challenge-target">주간 도전 중 · <NumericText value={weekLabel(game.weekly.weekStart)} /></p>
+      )}
       {game.status === 'PLAYING' && game.challenge && (
         <p className="challenge-target">
           {game.challenge.nickname}님 기록에 도전 중 · 목표선 생존 <NumericText value={game.challenge.survivedQuarters} />분기 · 순이익 <NumericText value={money(game.challenge.totalProfit)} />

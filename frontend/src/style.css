@@ -1536,3 +1536,7 @@ meter::-moz-meter-bar {
 .challenge-target { padding: 8px 12px; border-left: 3px solid var(--sign); overflow-wrap: anywhere; }
 .challenge-comparison table { width: 100%; border-collapse: collapse; }
 .challenge-comparison th, .challenge-comparison td { padding: 6px; border-bottom: 1px solid var(--rule); text-align: left; }
+
+.rank-linked { cursor: pointer; }
+.ranking-share { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.ranking-links .button { margin: 2px; }

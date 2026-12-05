@@ -45,14 +45,17 @@ public class MarketDataRepository {
         } else {
             count = counts.getFirst();
         }
-        Long average = jdbc.queryForObject("""
+        Long average = game.weeklyMarketOf() == null ? jdbc.queryForObject("""
                 SELECT (sum(s.sales_amount) / nullif(sum(t.store_count), 0))::bigint
                 FROM area_sales_q s JOIN area_stores_q t USING(area_code, quarter, service_code)
                 JOIN trade_areas a ON a.area_code = s.area_code
                 WHERE a.district_code = ? AND s.quarter = ? AND s.service_code = ?
                   AND EXISTS (SELECT 1 FROM game_data_pins p WHERE p.game_id = ? AND p.version_id = s.version_id)
                   AND EXISTS (SELECT 1 FROM game_data_pins p WHERE p.game_id = ? AND p.version_id = t.version_id)
-                """, Long.class, shop.districtCode(), quarter, shop.serviceCode(), game.id(), game.id());
+                """, Long.class, shop.districtCode(), quarter, shop.serviceCode(), game.id(), game.id())
+                : jdbc.queryForObject("""
+                        SELECT (SELECT average_sales FROM weekly_district_averages WHERE week_start = ? AND quarter = ?)
+                        """, Long.class, game.weeklyMarketOf(), quarter);
         Long market = sales.isEmpty() ? null : sales.getFirst();
         if (market == null && average == null) {
             throw GameException.invalid("고정된 버전에 이 분기의 매출 추정 자료가 없습니다.");
