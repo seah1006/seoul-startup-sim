@@ -45,6 +45,7 @@ class TurningPointIntegrationTest {
     @Autowired GuestAuth auth;
     @Autowired GameService games;
     @Autowired GameRepository repository;
+    @Autowired ContentVersions contentVersions;
     @Autowired AdvanceService advance;
     @Autowired TurningPointService points;
     @Autowired GameModifierRepository modifiers;
@@ -74,8 +75,6 @@ class TurningPointIntegrationTest {
             jdbc.update("INSERT INTO area_sales_q (quarter, area_code, service_code, sales_amount, version_id) VALUES (?, 'A', 'CS100010', 1000000000, 100)", quarter);
             jdbc.update("INSERT INTO area_stores_q (quarter, area_code, service_code, store_count, opening_count, closing_count, version_id) VALUES (?, 'A', 'CS100010', 10, 2, 1, 100)", quarter);
         }
-        game = games.create(user, new GameTypes.Create("사장", GameTypes.Background.OFFICE_WORKER, "c1", 123, List.of("service"), "20231")).gameId();
-        games.shop(game, user, new GameTypes.Shop("A", "CS100010", 127, 38, "가상 가게"));
         jdbc.update("INSERT INTO turning_points (code, title, base_probability, min_turn) VALUES ('TEST_POINT', '테스트 전환점', 1, 0)");
         jdbc.update("""
                 INSERT INTO turning_point_options
@@ -97,7 +96,16 @@ class TurningPointIntegrationTest {
                     '[{"type":"CASH","amount":-50,"memo":"실패 비용"}]', '성공', '실패'
                 FROM turning_points WHERE code = 'TEST_POINT'
                 """);
+        // 라이브 정의를 교체한 픽스처는 게임 생성 전에 새 콘텐츠 버전을 게시한다.
+        contentVersions.publish();
         });
+    }
+
+    private long createGame() {
+        long id = games.create(user, new GameTypes.Create("사장", GameTypes.Background.OFFICE_WORKER,
+                "c1", 123, List.of("service"), "20231")).gameId();
+        games.shop(id, user, new GameTypes.Shop("A", "CS100010", 127, 38, "가상 가게"));
+        return id;
     }
 
     private GameResponses.Advanced next(String key) {
@@ -108,6 +116,7 @@ class TurningPointIntegrationTest {
 
     @Test
     void pendingSnapshotChoiceIdempotencyAndResume() {
+        game = createGame();
         var settled = next("advance");
         assertTrue(settled.game().pendingTurningPoint());
         assertEquals("TURNING_POINT_PENDING", assertThrows(GameException.class,
@@ -118,6 +127,7 @@ class TurningPointIntegrationTest {
                 () -> points.choose(game, user, "advance", view.options().getFirst().optionId())).code);
         jdbc.update("UPDATE turning_point_options SET on_success = '[]', success_text = '수정됨'");
         jdbc.update("UPDATE turning_points SET rev = rev + 1, enabled = false");
+        contentVersions.publish();
         var chosen = points.choose(game, user, "choice", view.options().getFirst().optionId());
         assertTrue(chosen.success());
         assertEquals("성공", chosen.resultText());
@@ -140,6 +150,7 @@ class TurningPointIntegrationTest {
 
     @Test
     void failedChoiceAndConcurrentChoicesApplyOnlyOnce() throws Exception {
+        game = createGame();
         next("advance");
         long option = points.view(game, user).options().get(1).optionId();
         long cash = repository.state(game, user).cash();
@@ -172,8 +183,9 @@ class TurningPointIntegrationTest {
         while (!(draw(seed, 1) >= 0.1 && draw(seed, 2) < 0.9)) {
             seed++;
         }
-        long second = games.create(user, new GameTypes.Create("사장", GameTypes.Background.OFFICE_WORKER, "c1", 123, List.of("service"), "20231")).gameId();
-        games.shop(second, user, new GameTypes.Shop("A", "CS100010", 127, 38, "가상 가게"));
+        contentVersions.publish();
+        game = createGame();
+        long second = createGame();
         jdbc.update("UPDATE games SET seed = ? WHERE id IN (?, ?)", seed, game, second);
         next("advance");
         long other = game;
@@ -198,6 +210,7 @@ class TurningPointIntegrationTest {
 
     @Test
     void httpContract() throws Exception {
+        game = createGame();
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(context)
                 .apply(org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity()).build();
         String path = "/api/games/" + game + "/turning-point";
@@ -229,6 +242,7 @@ class TurningPointIntegrationTest {
 
     @Test
     void adminEditKeepsPendingSnapshot() {
+        game = createGame();
         next("advance");
         var before = points.view(game, user);
         long id = jdbc.queryForObject("SELECT id FROM turning_points WHERE code = 'TEST_POINT'", Long.class);
@@ -247,6 +261,7 @@ class TurningPointIntegrationTest {
 
     @Test
     void endingQuarterDoesNotCreateTurningPoint() {
+        game = createGame();
         jdbc.update("UPDATE games SET last_quarter = '20231' WHERE id = ?", game);
         var result = next("ended");
         assertEquals("ENDED", result.game().status());
