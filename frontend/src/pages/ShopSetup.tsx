@@ -1,9 +1,11 @@
 import { NumericText } from '../components/NumericText';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, useMock } from '../api/client';
-import type { Area, GameState, Industry, Report, Stores } from '../api/types';
+import type { Area, GameState, Industry, Stores } from '../api/types';
 import { formatDistance, money } from '../components/ResultCard';
 import { AreaMap } from '../components/AreaMap';
+import { AreaComparison } from './AreaComparison';
+import { useShopAreaReport } from './shopAreaData';
 export default function ShopSetup({
   game,
   onGame,
@@ -14,7 +16,11 @@ export default function ShopSetup({
   const [query, setQuery] = useState('');
   const [areas, setAreas] = useState<Area[]>([]);
   const [area, setArea] = useState<Area | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const compareButton = useRef<HTMLButtonElement>(null);
+  const positionButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<'compare' | 'position' | null>(null);
+  const report = useShopAreaReport(area?.areaCode, game.currentQuarter);
   const [industries, setIndustries] = useState<Industry[]>([]);
   const [service, setService] = useState('CS100010');
   const [position, setPosition] = useState<{ lng: number; lat: number } | null>(null);
@@ -29,19 +35,11 @@ export default function ShopSetup({
       .catch((e) => setError(e.message));
   }, []);
   useEffect(() => {
-    setReport(null);
-    if (!area) return;
-    let active = true;
-    api
-      .report(area.areaCode, game.currentQuarter)
-      .then((r) => {
-        if (active) setReport(r);
-      })
-      .catch((e) => setError(e.message));
-    return () => {
-      active = false;
-    };
-  }, [area, game.currentQuarter]);
+    if (comparing || !returnFocus.current) return;
+    const target = returnFocus.current === 'compare' ? compareButton : positionButton;
+    target.current?.focus();
+    returnFocus.current = null;
+  }, [comparing]);
   useEffect(() => {
     setStores(null);
     if (!area || !position) return;
@@ -79,6 +77,38 @@ export default function ShopSetup({
     } finally {
       setBusy(false);
     }
+  }
+  const industrySelect = (
+    <label>
+      업종
+      <select value={service} onChange={(e) => setService(e.target.value)}>
+        {industries.map((i) => (
+          <option key={i.serviceCode} value={i.serviceCode}>
+            {i.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  if (comparing && area) {
+    return (
+      <AreaComparison
+        first={area}
+        firstReport={report}
+        quarter={game.currentQuarter}
+        service={service}
+        industrySelect={industrySelect}
+        onCancel={() => {
+          returnFocus.current = 'compare';
+          setComparing(false);
+        }}
+        onChoose={(selected) => {
+          choose(selected);
+          returnFocus.current = 'position';
+          setComparing(false);
+        }}
+      />
+    );
   }
   return (
     <>
@@ -126,6 +156,17 @@ export default function ShopSetup({
         <section className="card">
           <p>상권 리포트 {useMock ? '· 목 데이터' : ''}</p>
           <h2>{area?.name || '동네를 선택해 주세요'}</h2>
+          {area && (
+            <button
+              ref={compareButton}
+              type="button"
+              className="block-action"
+              onClick={() => setComparing(true)}
+            >
+              비교에 추가
+            </button>
+          )}
+          {report === null && <p role="alert">상권 리포트를 불러오지 못했습니다.</p>}
           {report && (
             <>
               <dl className="report-values">
@@ -143,16 +184,7 @@ export default function ShopSetup({
               <small>길단위인구 분기 집계를 서울 1,650개 상권과 비교한 값</small>
             </>
           )}
-          <label>
-            업종
-            <select value={service} onChange={(e) => setService(e.target.value)}>
-              {industries.map((i) => (
-                <option key={i.serviceCode} value={i.serviceCode}>
-                  {i.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {industrySelect}
           {metric && (
             <dl className="report-values">
               <div>
@@ -201,7 +233,11 @@ export default function ShopSetup({
             />
           </label>
           {area && (
-            <button className="block-action" onClick={() => setPosition(area.centroid)}>
+            <button
+              ref={positionButton}
+              className="block-action shop-area-position"
+              onClick={() => setPosition(area.centroid)}
+            >
               선택 상권 중심점에 위치 지정
             </button>
           )}

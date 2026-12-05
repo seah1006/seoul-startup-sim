@@ -1,0 +1,88 @@
+.area-compare-header {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 4px solid var(--ink);
+  margin-bottom: 16px;
+  padding-top: 12px;
+}
+.area-compare-header h1,
+.area-compare-search > p:first-child {
+  margin: 0;
+}
+.area-compare-search label {
+  display: block;
+  margin: 12px 0;
+}
+.area-compare-search input,
+.area-compare-search select {
+  min-width: 0;
+  max-width: 100%;
+}
+.area-compare-search .search input {
+  flex: 1;
+}
+.area-compare-search .choices {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.area-compare button {
+  min-height: 44px;
+}
+.area-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.area-compare-receipt.card {
+  border-top: 3px solid var(--ink);
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  min-width: 0;
+  margin: 0;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.area-compare-receipt-heading {
+  border-bottom: 1px dashed var(--rule);
+  padding-bottom: 12px;
+}
+.area-compare-receipt-heading h3 {
+  margin: 2px 0 0;
+  font-size: 20px;
+}
+.area-compare-lines.receipt-lines {
+  margin: 0;
+}
+.area-compare-lines.receipt-lines > div {
+  min-height: 48px;
+  border-bottom: 1px dotted var(--rule);
+  align-items: center;
+  font-size: 14px;
+}
+.area-compare-lines dd small {
+  display: block;
+}
+.area-compare-note {
+  display: block;
+  margin: 12px 0 20px;
+}
+.shop-area-position:focus-visible {
+  outline: 3px solid var(--sign);
+  outline-offset: 3px;
+}
+@media (max-width: 700px) {
+  .area-compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .area-compare-receipt.card {
+    display: block;
+    grid-row: auto;
+  }
+  .area-compare-receipt .primary {
+    margin-top: 12px;
+  }
+}
