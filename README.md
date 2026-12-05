@@ -1,5 +1,7 @@
 # 골목장부 (seoul-startup-sim)
 
+[![CI](https://github.com/seah1006/seoul-startup-sim/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seah1006/seoul-startup-sim/actions/workflows/ci.yml)
+
 > 서울 골목에 가게 하나 차려 보기. 공개 주소: https://sss-158-180-72-47.sslip.io
 > (이전 작업 이름: 서울 창업 시뮬레이터)
 
