@@ -11,6 +11,12 @@ if [[ ! -r "$HOME/sss/backup_server.sh" ]]; then
   exit 1
 fi
 
+mode=${SSS_BACKUP_MODE:-container}
+case "$mode" in
+  container|sidecar) ;;
+  *) echo 'Invalid backup mode: use container or sidecar.' >&2; exit 2 ;;
+esac
+
 current=$(mktemp)
 errors=$(mktemp)
 trap 'rm -f -- "$current" "$errors"' EXIT
@@ -23,6 +29,6 @@ fi
 # Remove only the job this installer owns, preserving all other entries.
 {
   sed '/ # sss-db-backup$/d' "$current"
-  printf '%s\n' '30 4 * * * /bin/bash "$HOME/sss/backup_server.sh" # sss-db-backup'
+  printf '30 4 * * * SSS_BACKUP_MODE=%s /bin/bash "$HOME/sss/backup_server.sh" # sss-db-backup\n' "$mode"
 } | crontab -
 crontab -l

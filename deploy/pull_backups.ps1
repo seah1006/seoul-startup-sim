@@ -21,11 +21,20 @@ function Test-DumpHeader([string]$FilePath) {
 
 $lock = [IO.File]::Open((Join-Path $backupDir '.pull.lock'), 'OpenOrCreate', 'Write', 'None')
 try {
-    $remoteList = 'cd "$HOME/sss/backups" && find . -maxdepth 1 -type f -size +0c -name ''sss-????????.dump'' -printf ''%f\n'''
+    $failurePattern = '^\[[0-9-]{10} [0-9:]{8} [A-Z0-9+:-]+\] FAILED \(exit=[0-9]+\)$'
+    $remoteList = @'
+cd "$HOME/sss/backups" || exit
+find . -maxdepth 1 -type f -size +0c -name 'sss-????????.dump' -printf '%f\n' || exit
+if test -r backup.log; then grep -E '^\[[0-9-]{10} [0-9:]{8} [A-Z0-9+:-]+\] FAILED \(exit=[0-9]+\)$' backup.log | tail -n 1; fi
+'@
+
+    $remoteList = $remoteList -replace "`r`n", "`n"
     $listed = @(ssh @options $Server $remoteList)
     if ($LASTEXITCODE -ne 0) { throw "Cannot list server backups (ssh exit $LASTEXITCODE)." }
     $recent = @($listed | Where-Object { $_ -cmatch $namePattern } | Sort-Object -Descending | Select-Object -First 7)
-    if ($recent.Count -eq 0) { throw 'No completed server backups found.' }
+    $lastFailure = $listed | Where-Object { $_ -cmatch $failurePattern } | Select-Object -Last 1
+    if ($lastFailure) { Write-Host "Last server backup failure (may be historical): $lastFailure" }
+    else { Write-Host 'No FAILED entry found in the server backup log.' }
     foreach ($name in $recent) {
         $destination = Join-Path $backupDir $name
         if ((Test-Path -LiteralPath $destination -PathType Leaf) -and (Test-DumpHeader $destination)) { continue }
@@ -46,5 +55,12 @@ try {
         Remove-Item -LiteralPath $_.FullName
         Write-Host "Removed old local backup: $($_.Name)"
     }
-    Write-Host "Server backups checked: $($recent.Count)"
+    $kst = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(9)).Date
+    $today = $kst.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+    $yesterday = $kst.AddDays(-1).ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+    $latest = if ($recent.Count -gt 0) { $recent[0] } else { '(none)' }
+    if ($latest -cnotin @("sss-$today.dump", "sss-$yesterday.dump")) {
+        throw "Stale server backup: latest=$latest; expected a completed dump for $today or $yesterday (KST). Check ~/sss/backups/backup.log."
+    }
+    Write-Host "Server backups checked: $($recent.Count); latest: $latest (KST)"
 } finally { $lock.Dispose() }

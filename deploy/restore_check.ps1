@@ -41,14 +41,22 @@ try {
     Invoke-Docker cp $dump.FullName "${container}:/tmp/sss-restore.dump"
     Invoke-Docker exec $container pg_restore -U postgres -d seoul_startup_sim `
         --clean --if-exists --no-owner --no-acl --exit-on-error /tmp/sss-restore.dump
-    $sql = @"
-SELECT 'trade_areas' AS table_name, count(*) AS rows FROM public.trade_areas
-UNION ALL SELECT 'stores', count(*) FROM public.stores;
-SELECT version AS latest_flyway_version
-FROM public.flyway_schema_history
-WHERE success AND version IS NOT NULL
-ORDER BY installed_rank DESC LIMIT 1;
-"@
+    $sql = @'
+SELECT 'SELECT ''trade_areas'' AS table_name, count(*) AS rows FROM public.trade_areas'
+    || ' UNION ALL SELECT ''stores'', count(*) FROM public.stores'
+    || string_agg(format(' UNION ALL SELECT %L, %s', table_name,
+        CASE WHEN to_regclass(format('public.%I', table_name)) IS NULL THEN '0::bigint'
+             ELSE format('(SELECT count(*) FROM public.%I)', table_name) END), '' ORDER BY position)
+FROM (VALUES (1, 'users'), (2, 'games'), (3, 'game_records'), (4, 'posts')) AS t(position, table_name)
+\gexec
+SELECT CASE WHEN to_regclass('public.flyway_schema_history') IS NULL
+    THEN 'SELECT ''0'' AS latest_flyway_version'
+    ELSE 'SELECT COALESCE((SELECT version FROM public.flyway_schema_history'
+        || ' WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), ''0'') AS latest_flyway_version'
+END
+\gexec
+'@
+
     $sql | docker --context $DockerContext exec -i $container psql -X -U postgres -d seoul_startup_sim -v ON_ERROR_STOP=1
     if ($LASTEXITCODE -ne 0) { throw 'Restored database verification query failed.' }
 } finally {
