@@ -620,7 +620,9 @@ class EndingIntegrationTest {
                 .contentType("application/json").content("{}");
         String response = mvc.perform(request).andExpect(status().isCreated()).andExpect(jsonPath("$.weekly.weekStart").value(week))
                 .andExpect(jsonPath("$.pendingDecision").value(true)).andReturn().getResponse().getContentAsString();
-        assertEquals(response, mvc.perform(request).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        var repeated = mvc.perform(request).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        // jsonb는 객체 키 순서를 바꿀 수 있으므로 필드 값을 비교한다.
+        assertEquals(json.readTree(response), json.readTree(repeated));
         mvc.perform(get("/api/weekly/rankings")).andExpect(status().isOk()).andExpect(jsonPath("$.entries").isEmpty());
         mvc.perform(get("/api/weekly/rankings").param("week", weekly.currentWeek().minusWeeks(3).toString())).andExpect(status().isOk());
         mvc.perform(get("/api/weekly/rankings").param("week", weekly.currentWeek().minusWeeks(4).toString())).andExpect(status().isBadRequest());
