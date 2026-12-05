@@ -56,7 +56,7 @@ public class GameRepository {
                 row.getLong("initial_capital"), row.getInt("negative_quarters"),
                 settings(row.getString("settings")), (Long) row.getObject("challenge_of"),
                 row.getObject("weekly_of", LocalDate.class), row.getObject("weekly_market_of", LocalDate.class),
-                row.getLong("content_version_id")), id);
+                (Long) row.getObject("content_version_id")), id);
         if (games.isEmpty()) {
             throw new GameException(404, "NOT_FOUND", "게임을 찾을 수 없습니다.");
         }

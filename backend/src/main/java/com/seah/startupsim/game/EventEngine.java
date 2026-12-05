@@ -7,7 +7,6 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
  * 결산과 종료 판정 뒤 순간 → 경쟁점 변화 → 동네 반응 → 전환점 순서로 이벤트를 만든다.
@@ -189,12 +188,7 @@ public class EventEngine implements TurnEventHook {
         return null;
     }
     private static JsonNode fireFormula(JsonNode data) {
-        var formula = JsonNodeFactory.instance.objectNode();
-        formula.set("base", data.get("baseProbability"));
-        formula.set("statBonus", data.get("statBonus"));
-        formula.set("min", data.get("probMin"));
-        formula.set("max", data.get("probMax"));
-        return formula;
+        return EventContentDsl.fireFormula(data);
     }
 
     /** 화면 문구·성공률·효과 원본을 함께 고정해 이후 관리자 수정이 대기 중 선택을 바꾸지 못하게 한다. */

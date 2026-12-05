@@ -61,7 +61,7 @@ public class GameService {
         Long id = repository.jdbc().queryForObject("""
                 INSERT INTO games (user_id, seed, start_quarter, last_quarter, cash, initial_capital, settings,
                                    mission_code, content_version_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, latest_content_version_id()) RETURNING id
+                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, require_content_version_id()) RETURNING id
                 """, Long.class, user, request.candidateSeed(), start, quarters.getLast(), capital, capital,
                 repository.encode(settings), mission.name());
         repository.jdbc().update("""

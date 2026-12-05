@@ -3,6 +3,7 @@ package com.seah.startupsim.game;
 import java.util.ArrayList;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /** 이미 검증되어 게시된 버전과 기존 사건 payload용 DSL 해석기. 과거 문법과 실행 의미를 보존한다. */
 final class EventContentDsl {
@@ -38,6 +39,16 @@ final class EventContentDsl {
                 new EventDsl.StatBonus(item.get("stat").asString(), item.get("per10").doubleValue())));
         return new EventDsl.Formula(node.get("base").doubleValue(), bonuses,
                 node.get("min").doubleValue(), node.get("max").doubleValue());
+    }
+
+    /** 전환점 정의의 발생 확률 필드를 공식 노드로 모은다. 엔진과 게시 검증이 같은 함수를 쓴다. */
+    static JsonNode fireFormula(JsonNode data) {
+        var formula = JsonNodeFactory.instance.objectNode();
+        formula.set("base", data.get("baseProbability"));
+        formula.set("statBonus", data.get("statBonus"));
+        formula.set("min", data.get("probMin"));
+        formula.set("max", data.get("probMax"));
+        return formula;
     }
 
     static List<EventDsl.Effect> effects(JsonNode nodes) {
