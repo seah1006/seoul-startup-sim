@@ -25,6 +25,56 @@ PC에서 수집/검증 후 load_data.ps1 실행. 공개 서버 수집 스케줄�
 - 초기 덤프에는 계정/게임 등 개인정보가 포함될 수 있다. SSH로만 전송하고 임시 덤프 삭제. 실패 시 서버 `/tmp/sss-data.dump`와 DB 컨테이너 `/tmp/sss-data.dump` 잔여물도 지운다.
 - HTTPS `/admin/login` 사용. 외부 API 키 없이 기동 가능. 운영 로그 INFO, 비밀값 출력 금지.
 
+## DB 백업과 복원 리허설
+
+- 비용이 드는 서비스 없이 서버에서 매일 **04:30 KST(임의 지정)** `pg_dump -Fc`를 실행한다. 날짜가 다른 완료본 중 최신 **7일분(임의 지정)**을 서버 `~/sss/backups/`에, 최신 **14일분(임의 지정)**을 집 PC `%USERPROFILE%\.sss-deploy\backups\`에 보관한다. 빠진 날의 덤프는 자동으로 소급 생성되지 않는다.
+- 서버 스크립트는 `sss-db-1`의 환경 변수에서 계정을 읽고, 컨테이너 안에서 `nice +10`/`ionice idle`(임의 지정)로 우선순위를 낮춘 단일 `pg_dump`를 실행한다. 덤프 성공 전에는 `sss-YYYYMMDD.dump`로 공개하지 않는다. 해당 날짜 완료본이 이미 있으면 덮어쓰지 않는다. DB 행이나 볼륨은 삭제하지 않는다.
+
+### 서버 설치 (평소 배포에 쓰는 사용자로 실행)
+
+Windows에서 저장소 루트 기준으로 실행한다. `$server`와 `$key`에는 기존 배포에 쓰는 접속 주소와 SSH 개인 키 **파일 경로**를 넣는다. `deploy_server.ps1` 배포 묶음에는 백업 스크립트가 포함되지 않아 처음 설치하거나 스크립트를 바꿀 때 아래처럼 별도로 전송한다.
+
+```powershell
+scp -i $key deploy/backup_server.sh deploy/install_backup_cron.sh "${server}:sss/"
+ssh -i $key $server
+```
+
+서버에서 다음을 실행한다. `cron`이 없으면 먼저 `sudo apt-get install -y cron`을 실행한다. `server_setup.sh`가 시간대를 설정하며, `timedatectl`이 `Asia/Seoul`이 아니면 `sudo timedatectl set-timezone Asia/Seoul`로 맞춘 뒤 cron을 재시작한다. crontab은 `sudo` 없이 등록한다.
+
+```bash
+cd ~/sss
+sudo systemctl enable --now cron
+timedatectl show --property=Timezone --value
+docker exec sss-db-1 sh -ec 'command -v nice; command -v ionice; command -v pg_dump'
+mkdir -p -m 700 backups
+chmod 700 backups
+chmod 700 backup_server.sh install_backup_cron.sh
+bash ./backup_server.sh
+tail -n 20 backups/backup.log
+ls -lh backups/sss-*.dump
+bash ./install_backup_cron.sh
+```
+
+설치 스크립트는 기존 crontab 중 자신이 등록한 항목만 교체한다. 덤프 실패는 비정상 종료 코드와 `backup.log`의 `FAILED` 줄로 확인한다. 백업 폴더나 로그 자체에 쓰지 못하는 경우에는 cron의 stderr로만 오류를 남긴다. 로그 최신 시각과 디스크 여유를 운영자가 확인한다. 같은 날짜의 손상본을 다시 생성할 때는 관리자 확인 후 그 파일을 배포 경로 밖으로 옮기고 서버 스크립트를 재실행한다. 해당 날짜 PC 사본도 다시 받아야 한다.
+
+### 집 PC 사본과 Windows 예약 작업
+
+1. 평소 배포 계정으로 로그인한 상태에서 PowerShell 7로 `pwsh -NoProfile -File .\deploy\pull_backups.ps1 -Server $server -Key $key`를 먼저 실행한다. OpenSSH `ssh`/`scp`, 검증된 서버 호스트 키(`known_hosts`), 예약 작업 계정이 비대화형으로 사용할 수 있는 SSH 키(또는 해당 계정의 SSH 에이전트)가 필요하다. 연결 대기 한도는 15초(임의 지정)다. 호스트 키 검증을 끄거나 키 암호를 예약 인수에 적지 않는다.
+2. 작업 스케줄러의 **작업 만들기**에서 트리거를 매일 **07:00 KST(임의 지정)**로 설정한다. 서버의 완료 시점보다 늦게 두고, **예약된 시작을 놓친 경우 가능한 대로 실행**을 켠다. 중복 인스턴스 정책은 **새 인스턴스를 시작하지 않음**으로 설정한다. PC 시간대를 KST로 맞춘다.
+3. 동작은 프로그램에 `pwsh.exe`의 절대 경로를, 인수에 `-NoProfile -NonInteractive -File "<저장소 절대 경로>\deploy\pull_backups.ps1" -Server "<배포 계정>@<서버 주소>" -Key "<SSH 키 절대 경로>"`를 지정한다. 실행 계정은 `known_hosts`와 SSH 키에 접근할 수 있는 같은 Windows 사용자로 두고, 수동 **실행** 후 마지막 실행 결과 `0x0`과 파일 생성 여부를 확인한다.
+4. 서버에 남은 완료본 중 PC에 없는 파일을 받아 서명(`PGDMP`)을 확인한 뒤 최종 이름으로 바꾼다. 이 확인은 전체 데이터 검증이 아니므로 아래의 로컬 복원도 실행한다. 서버와 PC의 덤프에는 사용자 정보가 들어갈 수 있으므로 `backups`를 공유·동기화하지 않고 PC의 폴더 접근 권한과 디스크 암호화를 확인한다.
+
+### 로컬 Docker 복원 확인
+
+```powershell
+$dump = Get-ChildItem -LiteralPath "$env:USERPROFILE\.sss-deploy\backups" -Filter 'sss-*.dump' -File |
+    Sort-Object Name -Descending | Select-Object -First 1
+pwsh -NoProfile -File .\deploy\restore_check.ps1 -DumpPath $dump.FullName
+```
+
+- 로컬 Docker Desktop의 Linux 엔진과 `postgis/postgis:16-3.5` 이미지가 필요하다. 기본은 현재 Docker 컨텍스트이며 명시하려면 `-DockerContext desktop-linux`를 추가한다. 네트워크·호스트 포트·바인드 마운트 없이 새 컨테이너를 만들고, 성공·실패 시 컨테이너와 익명 볼륨을 제거한다. 준비 대기 한도는 2분(임의 지정)이다. 운영 서버와 메인 DB에는 접속하지 않는다. 신뢰하는 백업 파일만 복원한다.
+- `trade_areas`, `stores` 행 수와 성공한 마지막 Flyway 버전을 확인한다. 비교 기준 예시는 상권 1,650행, 상가업소 552,422행이며, 자료 갱신에 따라 달라질 수 있어 고정값으로 실패 판정하지 않는다. 버전은 해당 덤프 시점의 배포 버전과 비교한다. 이 절차는 실제 서버 DB 복구가 아니며, 운영 DB를 교체하는 절차를 자동화하지 않는다.
+
 ## 로컬 리허설
 프로젝트 이름 `sss-serve-rehearsal`만 사용. `SITE_ADDRESS=http://localhost`, HTTP_PORT=8443, HTTPS_PORT=8444로 동일 Compose를 실행한다. HTTP 로컬 프록시 기능 리허설이며 공개 TLS 인증서 발급은 서버에서 별도 확인한다.
 PostGIS 이미지 기본 tiger 스키마와 덤프가 중복되므로 `pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error`로 복원한다. 앱을 중지한 상태에서 복원한다.
