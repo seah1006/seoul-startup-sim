@@ -5,7 +5,12 @@ import type { Area, GameState, Industry, Stores } from '../api/types';
 import { formatDistance, money } from '../components/ResultCard';
 import { AreaMap } from '../components/AreaMap';
 import { AreaComparison } from './AreaComparison';
-import { useShopAreaReport } from './shopAreaData';
+import {
+  lookupFailed,
+  reportedPopulationRank,
+  reportedShopCount,
+  useShopAreaReport,
+} from './shopAreaData';
 export default function ShopSetup({
   game,
   onGame,
@@ -20,7 +25,8 @@ export default function ShopSetup({
   const compareButton = useRef<HTMLButtonElement>(null);
   const positionButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<'compare' | 'position' | null>(null);
-  const report = useShopAreaReport(area?.areaCode, game.currentQuarter);
+  const reportLookup = useShopAreaReport(area?.areaCode, game.currentQuarter);
+  const report = reportLookup.value === lookupFailed ? null : reportLookup.value;
   const [industries, setIndustries] = useState<Industry[]>([]);
   const [service, setService] = useState('CS100010');
   const [position, setPosition] = useState<{ lng: number; lat: number } | null>(null);
@@ -55,6 +61,9 @@ export default function ShopSetup({
     };
   }, [area, position, service]);
   const metric = report?.industries.find((i) => i.serviceCode === service);
+  const populationRank = report ? reportedPopulationRank(report) : null;
+  const storeCount = reportedShopCount(metric?.storeCount);
+  const franchiseCount = reportedShopCount(metric?.franchiseCount);
   function choose(a: Area) {
     setArea(a);
     setPosition(null);
@@ -94,7 +103,7 @@ export default function ShopSetup({
     return (
       <AreaComparison
         first={area}
-        firstReport={report}
+        firstReport={reportLookup}
         quarter={game.currentQuarter}
         service={service}
         industrySelect={industrySelect}
@@ -166,15 +175,17 @@ export default function ShopSetup({
               비교에 추가
             </button>
           )}
-          {report === null && <p role="alert">상권 리포트를 불러오지 못했습니다.</p>}
+          {reportLookup.value === lookupFailed && (
+            <p role="alert">상권 리포트를 불러오지 못했습니다.</p>
+          )}
           {report && (
             <>
               <dl className="report-values">
                 <div>
                   <dt>유동인구</dt>
                   <dd>
-                    {report.floatingPopulationTopPct != null
-                      ? `서울 상권 중 상위 ${report.floatingPopulationTopPct}%`
+                    {populationRank != null
+                      ? `서울 상권 중 상위 ${populationRank}%`
                       : report.floatingPopulation != null
                         ? '집계됨'
                         : '자료 없음'}
@@ -190,8 +201,12 @@ export default function ShopSetup({
               <div>
                 <dt>점포 / 프랜차이즈</dt>
                 <dd>
-                  <NumericText value={metric.storeCount} />곳 /{' '}
-                  <NumericText value={metric.franchiseCount} />곳
+                  {storeCount === null ? '자료 없음' : <NumericText value={`${storeCount}곳`} />} /{' '}
+                  {franchiseCount === null ? (
+                    '자료 없음'
+                  ) : (
+                    <NumericText value={`${franchiseCount}곳`} />
+                  )}
                 </dd>
               </div>
               <div>

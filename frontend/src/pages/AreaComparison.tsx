@@ -3,7 +3,15 @@ import { api, useMock } from '../api/client';
 import type { Area, Report, Stores } from '../api/types';
 import { NumericText } from '../components/NumericText';
 import { money, quarterLabel } from '../components/ResultCard';
-import { useComparisonArea, useShopAreaReport } from './shopAreaData';
+import {
+  lookupFailed,
+  reportedPopulationRank,
+  reportedShopCount,
+  useComparisonArea,
+  useShopAreaReport,
+  type Lookup,
+  type LookupValue,
+} from './shopAreaData';
 import './AreaComparison.css';
 
 const STORE_LIMIT = 100; // 기존 경쟁 점포 API의 최대 반환 건수
@@ -12,7 +20,8 @@ const percent = (n: number) => `${n}%`;
 const percentagePoints = (n: number) => `${Number(n.toFixed(2))}%p`;
 const signed = (n: number, format: (n: number) => string) => `${n > 0 ? '+' : ''}${format(n)}`;
 
-type Value = number | null | undefined;
+const cappedDifference = Symbol('cappedDifference');
+type Value = LookupValue<number> | typeof cappedDifference;
 const metricRows = [
   { key: 'sales', label: '분기 매출', format: money, difference: money },
   { key: 'stores', label: '점포 수', format: count, difference: count },
@@ -36,31 +45,40 @@ type MetricKey = (typeof metricRows)[number]['key'];
 type Values = Record<MetricKey, Value>;
 
 function getValues(
-  report: Report | null | undefined,
+  report: LookupValue<Report>,
   service: string,
-  stores: Stores | null | undefined,
+  stores: LookupValue<Stores>,
 ): Values {
-  const metric = report?.industries.find((item) => item.serviceCode === service);
-  // 리포트는 점포 자료가 없는 경우에도 0을 보낸다. 전부 0/미집계면 0곳으로 단정하지 않는다.
-  const countsUnknown =
-    metric?.storeCount === 0 &&
-    metric.franchiseCount === 0 &&
-    metric.openingRatePct == null &&
-    metric.closingRatePct == null;
-  const missing = report === undefined ? undefined : null;
+  const data = typeof report === 'object' ? report : null;
+  const metric = data?.industries.find((item) => item.serviceCode === service);
+  const missing: LookupValue<number> = typeof report === 'object' ? null : report;
   return {
     sales: metric?.quarterSales ?? missing,
-    stores: countsUnknown ? null : (metric?.storeCount ?? missing),
-    franchises: countsUnknown ? null : (metric?.franchiseCount ?? missing),
+    stores: reportedShopCount(metric?.storeCount) ?? missing,
+    franchises: reportedShopCount(metric?.franchiseCount) ?? missing,
     opening: metric?.openingRatePct ?? missing,
     closing: metric?.closingRatePct ?? missing,
-    population: report?.floatingPopulationTopPct ?? missing,
-    competitors: stores === undefined ? undefined : (stores?.count ?? null),
+    population: data ? reportedPopulationRank(data) : missing,
+    competitors: typeof stores === 'object' ? (stores?.count ?? null) : stores,
   };
 }
 
-function getSalesNote(report: Report | null | undefined, service: string) {
-  return report?.industries.find((item) => item.serviceCode === service)?.salesEstimated
+function getDifference(key: MetricKey, a: Value, b: Value): Value {
+  if (a === lookupFailed || b === lookupFailed) return lookupFailed;
+  if (
+    key === 'competitors' &&
+    [a, b].some((value) => typeof value === 'number' && value >= STORE_LIMIT)
+  ) {
+    return cappedDifference;
+  }
+  if (a === null || b === null) return null;
+  if (typeof a === 'number' && typeof b === 'number') return b - a;
+  return undefined;
+}
+
+function getSalesNote(report: LookupValue<Report>, service: string) {
+  return typeof report === 'object' &&
+    report?.industries.find((item) => item.serviceCode === service)?.salesEstimated
     ? '추정치'
     : undefined;
 }
@@ -86,6 +104,10 @@ function ReceiptLines({
                 '불러오는 중…'
               ) : value === null ? (
                 '자료 없음'
+              ) : value === lookupFailed ? (
+                '조회 실패'
+              ) : value === cappedDifference ? (
+                `비교 불가(${count(STORE_LIMIT)} 이상)`
               ) : (
                 <>
                   <NumericText
@@ -108,6 +130,8 @@ function AreaReceipt({
   values,
   salesNote,
   label,
+  report,
+  stores,
   onChoose,
 }: {
   area: Area;
@@ -115,8 +139,12 @@ function AreaReceipt({
   values: Values;
   salesNote?: string;
   label: string;
+  report: Lookup<Report>;
+  stores: Lookup<Stores>;
   onChoose: (area: Area) => void;
 }) {
+  const reportFailed = report.value === lookupFailed;
+  const storesFailed = stores.value === lookupFailed;
   return (
     <section className="card area-compare-receipt" aria-label={`${label} ${area.name}`}>
       <div className="area-compare-receipt-heading">
@@ -127,14 +155,28 @@ function AreaReceipt({
         <h3>{area.name}</h3>
       </div>
       <ReceiptLines values={values} salesNote={salesNote} />
-      <button
-        className="primary full"
-        type="button"
-        onClick={() => onChoose(detail ?? area)}
-        aria-label={`${area.name}에서 창업 위치 선택`}
-      >
-        창업 위치 선택
-      </button>
+      <div>
+        {(reportFailed || storesFailed) && (
+          <button
+            className="full area-compare-retry"
+            type="button"
+            onClick={() => {
+              if (reportFailed) report.retry();
+              if (storesFailed) stores.retry();
+            }}
+          >
+            불러오지 못했어요 · 다시 시도
+          </button>
+        )}
+        <button
+          className="primary full"
+          type="button"
+          onClick={() => onChoose(detail ?? area)}
+          aria-label={`${area.name}에서 창업 위치 선택`}
+        >
+          창업 위치 선택
+        </button>
+      </div>
     </section>
   );
 }
@@ -149,7 +191,7 @@ export function AreaComparison({
   onChoose,
 }: {
   first: Area;
-  firstReport: Report | null | undefined;
+  firstReport: Lookup<Report>;
   quarter: string;
   service: string;
   industrySelect: ReactNode;
@@ -201,25 +243,12 @@ export function AreaComparison({
     }
   }
 
-  const left = getValues(firstReport, service, firstArea.stores);
-  const right = getValues(secondReport, service, secondArea.stores);
-  const leftSalesNote = getSalesNote(firstReport, service);
-  const rightSalesNote = getSalesNote(secondReport, service);
+  const left = getValues(firstReport.value, service, firstArea.stores.value);
+  const right = getValues(secondReport.value, service, secondArea.stores.value);
+  const leftSalesNote = getSalesNote(firstReport.value, service);
+  const rightSalesNote = getSalesNote(secondReport.value, service);
   const differences = Object.fromEntries(
-    metricRows.map(({ key }) => {
-      const a = left[key];
-      const b = right[key];
-      const limitReached =
-        key === 'competitors' && ((a ?? 0) >= STORE_LIMIT || (b ?? 0) >= STORE_LIMIT);
-      return [
-        key,
-        a === null || b === null || limitReached
-          ? null
-          : a === undefined || b === undefined
-            ? undefined
-            : b - a,
-      ];
-    }),
+    metricRows.map(({ key }) => [key, getDifference(key, left[key], right[key])]),
   ) as Values;
 
   return (
@@ -302,6 +331,8 @@ export function AreaComparison({
               values={left}
               salesNote={leftSalesNote}
               label="기준 상권"
+              report={firstReport}
+              stores={firstArea.stores}
               onChoose={onChoose}
             />
             <AreaReceipt
@@ -310,6 +341,8 @@ export function AreaComparison({
               values={right}
               salesNote={rightSalesNote}
               label="두 번째 상권"
+              report={secondReport}
+              stores={secondArea.stores}
               onChoose={onChoose}
             />
             <section className="card area-compare-receipt" aria-label="차이">
@@ -328,6 +361,8 @@ export function AreaComparison({
             서울시 상권분석서비스와 소상공인 상가정보를 사용합니다. 추정 매출은 자치구 평균을
             바탕으로 계산한 값입니다. 경쟁 점포는 각 상권 중심점에서 반경 300m 안의 같은 업종을
             셉니다. 100곳 이상이면 정확한 차이는 알 수 없습니다.
+            <br />
+            경쟁 점포는 최신 상가업소 자료 기준이며, 리포트 분기와 기준 시점이 다를 수 있습니다.
           </small>
         </>
       )}

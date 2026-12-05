@@ -118,10 +118,9 @@ describe('상권 두 곳 비교', () => {
     expect(cell(secondReceipt(third), '점포 수')).toHaveTextContent('45곳');
   });
 
-  it('null과 조회 실패 및 불명확한 0을 구분하고 100건 이상이면 차이를 생략한다', async () => {
+  it('자료 없음과 경쟁 점포 조회 상한을 구별하고 최신 자료 기준을 안내한다', async () => {
     const getReport = api.report;
     vi.spyOn(api, 'report').mockImplementation(async (code, quarter) => {
-      if (code === seongsu.areaCode) throw Error('리포트 실패');
       const report = await getReport(code, quarter);
       return {
         ...report,
@@ -146,7 +145,8 @@ describe('상권 두 곳 비교', () => {
       expect(cell(firstReceipt(), '반경 300m 경쟁 점포')).toHaveTextContent('100곳 이상'),
     );
     expect(cell(secondReceipt(), '반경 300m 경쟁 점포')).toHaveTextContent('0곳');
-    expect(cell(difference(), '반경 300m 경쟁 점포')).toHaveTextContent('자료 없음');
+    expect(cell(difference(), '반경 300m 경쟁 점포')).toHaveTextContent('비교 불가(100곳 이상)');
+    expect(screen.getByText(/경쟁 점포는 최신 상가업소 자료 기준이며/)).toBeInTheDocument();
     for (const label of ['분기 매출', '유동인구 순위', '점포 수', '프랜차이즈 수', '개업률']) {
       expect(cell(firstReceipt(), label)).toHaveTextContent('자료 없음');
       expect(cell(secondReceipt(), label)).toHaveTextContent('자료 없음');
@@ -154,6 +154,95 @@ describe('상권 두 곳 비교', () => {
     }
     expect(within(firstReceipt()).queryByText('추정치')).not.toBeInTheDocument();
   });
+
+  it('개별 점포 지표의 모호한 0과 원자료 없는 1% 순위만 가리고 차이에서도 제외한다', async () => {
+    const getReport = api.report;
+    vi.spyOn(api, 'report').mockImplementation(async (code, quarter) => {
+      const data = await getReport(code, quarter);
+      const isFirst = code === mangwon.areaCode;
+      return {
+        ...data,
+        floatingPopulation: isFirst ? null : 0,
+        floatingPopulationTopPct: isFirst ? 1 : 90,
+        industries: data.industries.map((row) => ({
+          ...row,
+          storeCount: isFirst ? 10 : 0,
+          franchiseCount: isFirst ? 0 : 8,
+          openingRatePct: isFirst ? 0 : 3,
+        })),
+      };
+    });
+    await setUp();
+    await pick();
+    await waitFor(() => expect(cell(secondReceipt(), '프랜차이즈 수')).toHaveTextContent('8곳'));
+    expect(cell(firstReceipt(), '점포 수')).toHaveTextContent('10곳');
+    expect(cell(firstReceipt(), '프랜차이즈 수')).toHaveTextContent('자료 없음');
+    expect(cell(secondReceipt(), '점포 수')).toHaveTextContent('자료 없음');
+    expect(cell(firstReceipt(), '유동인구 순위')).toHaveTextContent('자료 없음');
+    expect(cell(secondReceipt(), '유동인구 순위')).toHaveTextContent('서울 상위 90%');
+    for (const label of ['점포 수', '프랜차이즈 수', '유동인구 순위']) {
+      expect(cell(difference(), label)).toHaveTextContent('자료 없음');
+    }
+    expect(cell(firstReceipt(), '개업률')).toHaveTextContent('0%');
+    expect(cell(difference(), '개업률')).toHaveTextContent('+3%p');
+  });
+
+  it.each([
+    { area: mangwon, resource: '리포트' },
+    { area: seongsu, resource: '리포트' },
+    { area: mangwon, resource: '경쟁 점포' },
+    { area: seongsu, resource: '경쟁 점포' },
+  ])(
+    '$area.name $resource 조회에 실패하면 해당 요청만 다시 시도한다',
+    async ({ area, resource }) => {
+      const getReport = api.report;
+      const getStores = api.stores;
+      let rejectOnce = true;
+      const report = vi.spyOn(api, 'report').mockImplementation(async (code, quarter) => {
+        if (code === area.areaCode && resource === '리포트' && rejectOnce) {
+          rejectOnce = false;
+          throw Error('리포트 조회 실패');
+        }
+        return getReport(code, quarter);
+      });
+      const stores = vi.spyOn(api, 'stores').mockImplementation(async (code, service, lng, lat) => {
+        if (code === area.areaCode && resource === '경쟁 점포' && rejectOnce) {
+          rejectOnce = false;
+          throw Error('경쟁 점포 조회 실패');
+        }
+        return getStores(code, service, lng, lat);
+      });
+      await setUp();
+      await pick();
+      const firstFailed = area.areaCode === mangwon.areaCode;
+      const failedReceipt = firstFailed ? firstReceipt() : secondReceipt();
+      const healthyReceipt = firstFailed ? secondReceipt() : firstReceipt();
+      const retryName = '불러오지 못했어요 · 다시 시도';
+      const metric = resource === '리포트' ? '점포 수' : '반경 300m 경쟁 점포';
+      const count = resource === '리포트' ? '42곳' : '3곳';
+      const retry = await within(failedReceipt).findByRole('button', { name: retryName });
+      await waitFor(() => expect(cell(healthyReceipt, metric)).toHaveTextContent(count));
+      expect(cell(failedReceipt, metric)).toHaveTextContent('조회 실패');
+      expect(cell(difference(), metric)).toHaveTextContent('조회 실패');
+      expect(
+        within(healthyReceipt).queryByRole('button', { name: retryName }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(retry);
+      await waitFor(() => expect(cell(failedReceipt, metric)).toHaveTextContent(count));
+      expect(cell(difference(), metric)).toHaveTextContent('0곳');
+      expect(
+        within(failedReceipt).queryByRole('button', { name: retryName }),
+      ).not.toBeInTheDocument();
+      for (const { areaCode } of areas) {
+        expect(report.mock.calls.filter(([code]) => code === areaCode)).toHaveLength(
+          areaCode === area.areaCode && resource === '리포트' ? 2 : 1,
+        );
+        expect(stores.mock.calls.filter(([code]) => code === areaCode)).toHaveLength(
+          areaCode === area.areaCode && resource === '경쟁 점포' ? 2 : 1,
+        );
+      }
+    },
+  );
 
   it('업종을 바꾸면 같은 분기의 리포트를 재사용하고 두 중심점의 경쟁 점포를 새로 조회한다', async () => {
     const getReport = api.report;

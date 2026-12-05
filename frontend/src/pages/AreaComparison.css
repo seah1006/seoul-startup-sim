@@ -66,6 +66,10 @@
 .area-compare-lines dd small {
   display: block;
 }
+.area-compare-retry {
+  width: 100%;
+  margin-bottom: 8px;
+}
 .area-compare-note {
   display: block;
   margin: 12px 0 20px;
