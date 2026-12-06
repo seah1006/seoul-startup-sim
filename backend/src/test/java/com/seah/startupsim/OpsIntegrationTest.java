@@ -1,20 +1,24 @@
 package com.seah.startupsim;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.OutputStreamAppender;
 import com.seah.startupsim.common.MaintenanceCleanupJob;
 import com.seah.startupsim.common.MaintenanceCleanupJob.Counts;
 import com.seah.startupsim.common.RequestObservabilityFilter;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.system.CapturedOutput;
-import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.logging.logback.StructuredLogEncoder;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,7 +42,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 
 @Testcontainers
-@ExtendWith(OutputCaptureExtension.class)
 @ActiveProfiles("serve")
 @Import(OpsIntegrationTest.FailureProbe.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
@@ -79,7 +82,29 @@ class OpsIntegrationTest {
         assertEquals(404, fetch(managementPort, "/actuator/metrics").statusCode());
     }
 
-    @Test void jsonLogAndAdminViewCorrelateWithoutStoringSecrets(CapturedOutput output) throws Exception {
+    @Test void jsonLogAndAdminViewCorrelateWithoutStoringSecrets() throws Exception {
+        var logger = (Logger) LoggerFactory.getLogger(RequestObservabilityFilter.class);
+        var bytes = new ByteArrayOutputStream();
+        var encoder = new StructuredLogEncoder();
+        encoder.setContext(logger.getLoggerContext());
+        encoder.setFormat(environment.getRequiredProperty("logging.structured.format.console"));
+        encoder.start();
+        var appender = new OutputStreamAppender<ILoggingEvent>();
+        appender.setContext(logger.getLoggerContext());
+        appender.setEncoder(encoder);
+        appender.setOutputStream(bytes);
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            verifyCorrelatedError(bytes);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+            encoder.stop();
+        }
+    }
+
+    private void verifyCorrelatedError(ByteArrayOutputStream bytes) throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(observations).apply(springSecurity()).build();
         var response = mvc.perform(get("/api/ops-fixture/secret-path?code=synthetic-query").header("X-Request-Id", "ops-fixture"))
                 .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
@@ -92,7 +117,7 @@ class OpsIntegrationTest {
                 .andExpect(content().string(containsString("IllegalStateException")))
                 .andExpect(content().string(containsString("****")))
                 .andExpect(content().string(not(containsString("synthetic-marker"))));
-        String log = output.getAll().lines().filter(line -> line.contains("ops-fixture")).findFirst().orElseThrow();
+        String log = bytes.toString(StandardCharsets.UTF_8).lines().filter(line -> line.contains("ops-fixture")).findFirst().orElseThrow();
         assertTrue(log.startsWith("{"));
         assertTrue(log.contains("\"requestId\":\"ops-fixture\""));
         assertTrue(log.contains("\"httpStatus\":500"));
