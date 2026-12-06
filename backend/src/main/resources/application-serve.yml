@@ -33,6 +33,11 @@ management:
       access: read-only
       show-components: always
       show-details: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
 logging:
   structured:
     format:

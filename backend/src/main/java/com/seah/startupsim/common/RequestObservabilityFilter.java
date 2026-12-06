@@ -50,7 +50,9 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
         } catch (ServletException | IOException | RuntimeException exception) {
             record(request, 500, id, exception instanceof ServletException && exception.getCause() != null
                     ? exception.getCause() : exception);
-            throw exception;
+            // 서블릿 컨테이너가 같은 예외 원문을 다시 기록하지 않도록 원인을 전달하지 않는다.
+            if (exception instanceof IOException) throw new IOException("요청 처리 실패: " + id);
+            throw new ServletException("요청 처리 실패: " + id);
         } finally {
             if (previous == null) MDC.remove(MDC_KEY);
             else MDC.put(MDC_KEY, previous);
@@ -63,7 +65,9 @@ public class RequestObservabilityFilter extends OncePerRequestFilter {
         String type = exception == null ? "HttpStatus" : exception.getClass().getSimpleName();
         String message = masker.diagnosticMessage(exception);
         errors.add(new RecentServerErrors.Entry(Instant.now(), status, path, id, type, message));
-        log.atError().addKeyValue("httpStatus", status).addKeyValue("path", path)
-                .addKeyValue("exceptionType", type).addKeyValue("errorMessage", message).log("요청 처리 실패");
+        var event = log.atError().addKeyValue("httpStatus", status).addKeyValue("path", path)
+                .addKeyValue("exceptionType", type).addKeyValue("errorMessage", message);
+        if (exception != null) event.addKeyValue("stackTrace", masker.maskedStackTrace(exception));
+        event.log("요청 처리 실패");
     }
 }

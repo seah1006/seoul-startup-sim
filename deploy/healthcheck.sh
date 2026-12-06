@@ -19,15 +19,26 @@ if ! app=$(timeout 10s docker compose -p sss -f docker-compose.serve.yml ps -q a
   note 'FAILED: app container unavailable'
   exit 1
 fi
-if timeout 10s docker exec "$app" bash -ec '
-  exec 3<>/dev/tcp/127.0.0.1/8080
-  printf "GET /api/health/db HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3
-  read -r protocol status rest <&3
-  [[ $protocol == HTTP/* && $status == 200 ]]
-' >/dev/null 2>&1; then
-  exit 0
+probe() {
+  timeout 10s docker exec "$app" bash -ec '
+    exec 3<>"/dev/tcp/127.0.0.1/$1"
+    printf "GET %s HTTP/1.0\r\nHost: localhost\r\n\r\n" "$2" >&3
+    read -r protocol status rest <&3
+    [[ $protocol == HTTP/* && $status == 200 ]]
+  ' bash "$1" "$2" >/dev/null 2>&1
+}
+
+db_ok=0
+if probe 8080 /api/health/db; then
+  db_ok=1
+else
+  note 'FAILED: /api/health/db did not return 200 (no restart on DB probe failure)'
 fi
-note 'FAILED: /api/health/db did not return 200'
+if probe 8081 /actuator/health/liveness; then
+  if [[ "$db_ok" == 1 ]]; then exit 0; fi
+  exit 1
+fi
+note 'FAILED: /actuator/health/liveness did not return 200'
 if ! status=$(timeout 10s docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$app" 2>/dev/null); then
   note 'FAILED: could not read Docker health state'
   exit 1

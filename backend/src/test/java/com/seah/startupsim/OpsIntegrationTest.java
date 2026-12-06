@@ -44,7 +44,7 @@ import static org.hamcrest.Matchers.not;
 @Testcontainers
 @ActiveProfiles("serve")
 @Import(OpsIntegrationTest.FailureProbe.class)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "management.server.port=0")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"management.server.port=0", "KAKAO_REST_API_KEY=synthetic-configured-marker"})
 class OpsIntegrationTest {
     @Container static final PostgreSQLContainer<?> DB = new PostgreSQLContainer<>(
             DockerImageName.parse("postgis/postgis:16-3.5").asCompatibleSubstituteFor("postgres"));
@@ -65,7 +65,11 @@ class OpsIntegrationTest {
     @RestController
     static class FailureProbe {
         @GetMapping("/api/ops-fixture/{id}")
-        void fail() { throw new IllegalStateException("password=synthetic-marker"); }
+        void fail() {
+            throw new IllegalStateException("ops diagnostic: password=synthetic-marker Authorization: Bearer synthetic-bearer"
+                    + " https://example.invalid/?code=synthetic-code&state=synthetic-state configured=synthetic-configured-marker",
+                    new IllegalArgumentException("nested: {\"refresh_token\":\"synthetic-refresh\"}"));
+        }
     }
 
     @Test void actuatorHealthIncludesDbOnlyOnManagementListener() throws Exception {
@@ -78,6 +82,11 @@ class OpsIntegrationTest {
         assertEquals(200, health.statusCode());
         assertTrue(health.body().contains("\"db\":{\"status\":\"UP\"}"));
         assertFalse(health.body().contains("details"));
+        var liveness = fetch(managementPort, "/actuator/health/liveness");
+        assertEquals(200, liveness.statusCode());
+        assertTrue(liveness.body().contains("\"status\":\"UP\""));
+        assertFalse(liveness.body().contains("\"db\""));
+        assertEquals(404, fetch(appPort, "/actuator/health/liveness").statusCode());
         assertEquals(404, fetch(managementPort, "/actuator").statusCode());
         assertEquals(404, fetch(managementPort, "/actuator/metrics").statusCode());
     }
@@ -116,13 +125,22 @@ class OpsIntegrationTest {
                 .andExpect(content().string(containsString("ops-fixture")))
                 .andExpect(content().string(containsString("IllegalStateException")))
                 .andExpect(content().string(containsString("****")))
-                .andExpect(content().string(not(containsString("synthetic-marker"))));
+                .andExpect(content().string(not(containsString("synthetic-marker"))))
+                .andExpect(content().string(not(containsString("ops diagnostic"))));
         String log = bytes.toString(StandardCharsets.UTF_8).lines().filter(line -> line.contains("ops-fixture")).findFirst().orElseThrow();
         assertTrue(log.startsWith("{"));
         assertTrue(log.contains("\"requestId\":\"ops-fixture\""));
         assertTrue(log.contains("\"httpStatus\":500"));
         assertTrue(log.contains("\"errorMessage\":\"****"));
-        assertFalse(log.contains("synthetic-marker"));
+        assertTrue(log.contains("\"level\":\"ERROR\""));
+        assertTrue(log.contains("\"stackTrace\":\"java.lang.IllegalStateException: ops diagnostic"));
+        assertTrue(log.contains("password=****"));
+        assertTrue(log.contains("FailureProbe.fail(OpsIntegrationTest.java:"));
+        assertTrue(log.contains("Caused by: java.lang.IllegalArgumentException: nested"));
+        for (String marker : java.util.List.of("synthetic-marker", "synthetic-bearer", "synthetic-code",
+                "synthetic-state", "synthetic-refresh", "synthetic-configured-marker")) {
+            assertFalse(log.contains(marker), "비밀값은 로그에 나타나면 안 된다");
+        }
         assertFalse(log.contains("synthetic-query"));
         assertFalse(log.contains("secret-path"));
         String generated = fetch(environment.getRequiredProperty("local.server.port"), "/api/health/db")
@@ -132,14 +150,12 @@ class OpsIntegrationTest {
 
     @Test void cleanupBatchesOnlyPastCutoffAndSkipsWhenLocked() throws Exception {
         long owner = jdbc.queryForObject("INSERT INTO users(nickname) VALUES ('ops-fixture') RETURNING id", Long.class);
-        long game = jdbc.queryForObject("""
-                INSERT INTO games(user_id,seed,start_quarter,last_quarter,cash,initial_capital,settings)
-                VALUES (?,1,'20261','20264',1,1,'{}') RETURNING id
-                """, Long.class, owner);
-        long ended = jdbc.queryForObject("""
-                INSERT INTO games(user_id,seed,start_quarter,last_quarter,cash,initial_capital,settings,status,ending_type)
-                VALUES (?,2,'20261','20264',1,1,'{}','ENDED','SOLD') RETURNING id
-                """, Long.class, owner);
+        long game = fixtureGame(owner, true);
+        long ended = fixtureGame(owner, false);
+        long endedToday = fixtureGame(owner, false);
+        long endedWithoutRecord = fixtureGame(owner, false);
+        recordEnding(ended, owner, 8);
+        recordEnding(endedToday, owner, 0);
         jdbc.update("""
                 INSERT INTO auth_sessions(user_id,token_hash,kind,expires_at,revoked_at) VALUES
                 (?, 'ops-expired', 'GUEST', now() - interval '8 days', null),
@@ -159,6 +175,11 @@ class OpsIntegrationTest {
                        (?, 'advance', 'advance', '{}', now() - interval '8 days')
                 """, game, game);
         jdbc.update("INSERT INTO idempotency_keys(game_id,key,response) VALUES (?, 'new', '{}')", ended);
+        jdbc.update("""
+                INSERT INTO idempotency_keys(game_id,key,response,created_at) VALUES
+                    (?, 'old-playing-then-ended-today', '{}', now() - interval '40 days'),
+                    (?, 'old-missing-ending', '{}', now() - interval '40 days')
+                """, endedToday, endedWithoutRecord);
         jdbc.update("INSERT INTO ledger_entries(game_id,turn,amount,type) VALUES (?,1,1,'FIXTURE')", game);
         try (var guard = dataSource.getConnection()) {
             guard.setAutoCommit(false);
@@ -170,17 +191,38 @@ class OpsIntegrationTest {
                 guard.rollback();
             }
         }
-        assertEquals(new Counts(true, 2, 5001), job.cleanup());
+        assertEquals(new Counts(true, 2, 5002), job.cleanup());
         assertEquals(new Counts(true, 0, 0), job.cleanup());
         assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM auth_sessions WHERE user_id=?", Integer.class, owner));
         assertEquals(java.util.List.of("advance", "choice", "new"), jdbc.queryForList("SELECT key FROM idempotency_keys WHERE game_id=? ORDER BY key", String.class, game));
-        assertEquals("new", jdbc.queryForObject("SELECT key FROM idempotency_keys WHERE game_id=?", String.class, ended));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM idempotency_keys WHERE game_id=?", Integer.class, ended));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM idempotency_keys WHERE game_id=?", Integer.class, endedToday));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM idempotency_keys WHERE game_id=?", Integer.class, endedWithoutRecord));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM game_records WHERE user_id=?", Integer.class, owner));
         assertEquals("PLAYING", jdbc.queryForObject("SELECT status FROM games WHERE id=?", String.class, game));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM ledger_entries WHERE game_id=?", Integer.class, game));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM users WHERE id=?", Integer.class, owner));
         jdbc.update("UPDATE games SET status='ENDED', ending_type='SOLD' WHERE id=?", game);
-        assertEquals(new Counts(true, 0, 2), job.cleanup());
-        assertEquals("new", jdbc.queryForObject("SELECT key FROM idempotency_keys WHERE game_id=?", String.class, game));
+        recordEnding(game, owner, 0);
+        assertEquals(new Counts(true, 0, 0), job.cleanup());
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM idempotency_keys WHERE game_id=?", Integer.class, game));
+    }
+
+    private long fixtureGame(long owner, boolean playing) {
+        return jdbc.queryForObject("""
+                INSERT INTO games(user_id,seed,start_quarter,last_quarter,cash,initial_capital,settings,status,ending_type)
+                VALUES (?,1,'20261','20264',1,1,'{}',?,?) RETURNING id
+                """, Long.class, owner, playing ? "PLAYING" : "ENDED", playing ? null : "SOLD");
+    }
+
+    private void recordEnding(long game, long owner, int daysAgo) {
+        jdbc.update("""
+                INSERT INTO game_records(game_id,user_id,nickname,ending_type,survived_quarters,total_profit,
+                    best_quarter_profit,shop_count,sale_value,area_code,area_name,service_code,service_name,
+                    shop_name,owner_name,ended_at,ranking_date)
+                VALUES (?, ?, 'fixture', 'SOLD', 1, 0, 0, 1, 1, 'a', 'Area', 's', 'Service',
+                        'shop', 'owner', now() - make_interval(days => ?), current_date - ?)
+                """, game, owner, daysAgo, daysAgo);
     }
 
     private HttpResponse<String> fetch(String port, String path) throws Exception {

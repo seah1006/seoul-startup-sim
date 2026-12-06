@@ -29,7 +29,8 @@ public class MaintenanceCleanupJob {
     private static final String KEYS = """
             DELETE FROM idempotency_keys WHERE (game_id, key) IN (
                 SELECT k.game_id, k.key FROM idempotency_keys k JOIN games g ON g.id = k.game_id
-                WHERE k.created_at < ? AND g.status <> 'PLAYING'
+                JOIN game_records r ON r.game_id = g.id
+                WHERE r.ended_at < ? AND g.status <> 'PLAYING'
                 LIMIT ? FOR UPDATE OF k SKIP LOCKED
             )
             """;
