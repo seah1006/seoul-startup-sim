@@ -370,7 +370,7 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
   게스트는 `{ "userId": 5, "loginId": null, "nickname": "손님-1a2b", "role": "GUEST", … }`
 - `PATCH /api/auth/me` `{ "nickname" }` → `UserMe` (회원만, 중복 409)
 - `PUT /api/auth/me/password` `{ "currentPassword", "newPassword" }` → 204. 현재 토큰을 뺀 **다른 세션 모두 폐기**. 현재 비밀번호 틀림 401 `INVALID_CREDENTIALS`, 비밀번호 없는 카카오 회원 400 `PASSWORD_REQUIRED`
-- `DELETE /api/auth/me` `{ "password" }` 또는 비밀번호 없는 회원은 `{ "confirmNickname" }` → 204. 닉네임 확인 불일치 400 `CONFIRMATION_REQUIRED`. 소프트 삭제, 닉네임 "탈퇴한 사장님", 모든 세션 폐기, `kakao_id` 해제. 같은 카카오 ID로 다시 가입 가능하나 같은 loginId로 재가입 불가(유일성 유지).
+- `DELETE /api/auth/me` `{ "password" }` 또는 카카오 전용 회원은 재인증에서 발급한 `{ "deletionToken" }` → 204. 확인 토큰 누락·만료·재사용·세션 불일치 400 `KAKAO_REAUTH_REQUIRED`(서비스 세션 자체가 무효라면 401 `UNAUTHORIZED`). 소프트 삭제, 닉네임 "탈퇴한 사장님", 모든 세션 폐기, `kakao_id` 해제. 같은 카카오 ID로 다시 가입 가능하나 같은 loginId로 재가입 불가(유일성 유지).
 
 ### 남용 방지
 - `POST /api/guest`, `/api/auth/signup`, `/api/auth/login`, `/api/auth/kakao/authorize`, `/api/auth/kakao/callback`: 동일 IP당 합산 10분 20회(설정값), 초과 429 `RATE_LIMITED`
@@ -467,8 +467,9 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 ## 10. v1.7 추가: 공개 설정·카카오 인증 (TASK-015)
 
 - `GET /api/public-config` → `200 { kakaoEnabled, contactName, contactEmail, termsVersion }`. 미설정 연락처는 빈 문자열. `termsVersion`은 `2026-12-06`(임의 지정). 기존 회원 동의는 소급하지 않는다.
-- `POST /api/auth/kakao/authorize` `{ "mode": "login" | "link" }` → `200 { "url" }`. `link`는 회원만 허용(403 `MEMBER_REQUIRED`). 키 또는 리다이렉트 URI 미설정 시 두 OAuth API 모두 503 `KAKAO_DISABLED`.
-- `POST /api/auth/kakao/callback` `{ "code", "state", "agreeTerms"?: true }` → `200 { "token", "user": UserMe }`. `link`는 새 세션을 발급하지 않아 `token`은 null이다. `UserMe.loginId`는 카카오 전용 계정도 null이며, `kakaoLinked`와 `hasPassword`는 항상 boolean이다.
+- `POST /api/auth/kakao/authorize` `{ "mode": "login" | "link" | "reauth", "currentPassword"?: string }` → `200 { "url" }`. `link`와 `reauth`는 회원만 허용(403 `MEMBER_REQUIRED`). `link`에는 `currentPassword`가 필요하며, 실패 401 `INVALID_CREDENTIALS`, 5회 실패 잠금 423 `ACCOUNT_LOCKED`는 아이디 로그인과 같은 집계와 제한을 공유한다. 비밀번호 없는 회원의 `link`는 400 `PASSWORD_REQUIRED`. 키 또는 리다이렉트 URI 미설정 시 두 OAuth API 모두 503 `KAKAO_DISABLED`.
+- `POST /api/auth/kakao/callback` `{ "code", "state", "agreeTerms"?: true }` → `200 { "token", "user": UserMe }`. `link`와 `reauth`는 새 세션을 발급하지 않아 `token`은 null이다. `reauth` 성공 응답에만 `deletionToken`을 추가한다. `UserMe.loginId`는 카카오 전용 계정도 null이며, `kakaoLinked`와 `hasPassword`는 항상 boolean이다.
 - 인가 요청을 시작할 당시의 인증 여부와 동일 사용자·세션으로만 완료할 수 있다. `state`는 10분(임의 지정) 유효한 1회용이며 위조·만료·재사용·결합 불일치는 400 `INVALID_KAKAO_STATE`. 외부 인증 실패는 502 `KAKAO_UNAVAILABLE`; 임시 저장소가 가득 차면 503 `KAKAO_UNAVAILABLE`.
-- `login`: 연결된 활성 회원에게 로그인(잠금 중 423 `ACCOUNT_LOCKED`). 기존 회원 로그인으로 게스트 기록을 이전하지 않는다. 미등록 회원번호는 409 `TERMS_REQUIRED` 후 같은 `code`·`state`에 `agreeTerms: true`로 한 번 재시도한다. 서버는 회원번호와 코드 해시만 5분 동안(임의 지정) 메모리에 보관하고 공급자 토큰을 재발급받지 않는다. 게스트 사용자는 회원으로 전환되어 기존 userId·닉네임·게임을 유지하며 게스트 세션은 폐기한다. 비로그인인 경우 새 회원을 생성한다.
-- `link`: 기존 회원에만 연결. 그 계정에 같은 카카오를 연결하면 그대로 성공한다. 다른 카카오가 이미 연결되었거나 다른 회원이 해당 카카오를 쓰면 409 `KAKAO_ALREADY_LINKED`. 비밀번호가 있는 회원은 `DELETE /api/auth/me/kakao` → 204로 서비스 내부 연결을 해제할 수 있다. 카카오 전용 회원은 400 `PASSWORD_REQUIRED`. 이 삭제는 카카오 API를 호출하지 않는다.
+- `login`: 연결된 활성 회원에게 로그인(잠금 중 423 `ACCOUNT_LOCKED`). 기존 회원 로그인으로 게스트 기록을 이전하지 않는다. 이미 로그인한 회원이 미등록 카카오를 사용하면 동의 요청 없이 409 `ALREADY_MEMBER`(내 계정에서 `link` 사용). 미등록 회원번호는 409 `TERMS_REQUIRED` 후 같은 `code`·`state`에 `agreeTerms: true`로 한 번 재시도한다. 서버는 회원번호와 코드 해시만 5분 동안(임의 지정) 메모리에 보관하고 공급자 토큰을 재발급받지 않는다. 게스트 사용자는 회원으로 전환되어 기존 userId·닉네임·게임을 유지하며 게스트 세션은 폐기한다. 비로그인인 경우 새 회원을 생성한다.
+- `link`: 기존 회원에만 연결. 그 계정에 같은 카카오를 연결하면 그대로 성공한다. 다른 카카오가 이미 연결되었거나 다른 회원이 해당 카카오를 쓰면 409 `KAKAO_ALREADY_LINKED`. 비밀번호가 있는 회원은 `DELETE /api/auth/me/kakao` → 204로 서비스 내부 연결을 해제할 수 있다. 해제 시 요청에 사용한 현재 세션만 유지하고 다른 세션은 모두 폐기한다. 카카오 전용 회원은 400 `PASSWORD_REQUIRED`. 이 삭제는 카카오 API를 호출하지 않는다.
+- `reauth`: 카카오 전용 회원의 탈퇴 확인에만 쓴다. 카카오에 `prompt=login`을 요청하며, 연결된 회원번호와 일치하지 않으면 403 `KAKAO_ACCOUNT_MISMATCH`. 성공한 현재 계정·서비스 세션에 5분(임의 지정) 동안 쓸 수 있는 1회용 `deletionToken`을 발급한다. 같은 세션에서 새 확인 토큰을 발급하면 기존 확인 토큰은 무효가 된다. 서비스 토큰으로 사용할 수 없으며 탈퇴 요청에만 사용한다.

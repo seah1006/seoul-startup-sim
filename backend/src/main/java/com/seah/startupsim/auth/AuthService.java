@@ -152,16 +152,15 @@ public class AuthService {
                 }
                 return new LoginResult(issue(member.id(), "MEMBER"), me(member.id()));
             }
+            if (requester != null && !account(requester.userId(), true).role().equals("GUEST")) {
+                throw new AuthException(409, "ALREADY_MEMBER", "내 계정에서 카카오를 연결해 주세요.");
+            }
             if (!agreed) throw new AuthException(409, "TERMS_REQUIRED", "약관과 개인정보처리방침에 동의해 주세요.");
             long id;
             if (requester == null) {
                 id = newGuest().id();
             } else {
-                var guest = account(requester.userId(), true);
-                if (!guest.role().equals("GUEST")) {
-                    throw new AuthException(409, "ALREADY_MEMBER", "이미 가입한 회원입니다.");
-                }
-                id = guest.id();
+                id = requester.userId();
                 revokeAll(id, null);
             }
             repository.setKakao(id, kakaoId, now());
@@ -181,6 +180,7 @@ public class AuthService {
             throw new AuthException(400, "PASSWORD_REQUIRED", "다른 로그인 수단이 없어 카카오 연결을 해제할 수 없습니다.");
         }
         repository.setKakao(member.id(), null, now());
+        revokeAll(member.id(), user.tokenHash());
     }
 
     private AuthException kakaoConflict() {
@@ -231,6 +231,30 @@ public class AuthService {
     public LoginResult login(String loginId, String password) {
         var found = repository.findByLoginForUpdate(loginId);
         var user = found.isEmpty() ? null : found.getFirst();
+        verifyPassword(user, password);
+        return new LoginResult(issue(user.id(), "MEMBER"), me(user.id()));
+    }
+
+    @Transactional(noRollbackFor = AuthException.class)
+    public void confirmLinkPassword(AuthenticatedUser requester, String password) {
+        var member = account(requester.userId(), true);
+        if (member.passwordHash() == null) throw new AuthException(400, "PASSWORD_REQUIRED", "확인할 비밀번호가 없습니다.");
+        verifyPassword(member, password);
+    }
+
+    public void requireKakaoWithdrawal(AuthenticatedUser requester, String kakaoId) {
+        var member = account(requester.userId(), false);
+        if (member.passwordHash() != null || member.kakaoId() == null) throw deletionProofRequired();
+        if (kakaoId != null && !kakaoId.equals(member.kakaoId())) {
+            throw new AuthException(403, "KAKAO_ACCOUNT_MISMATCH", "가입할 때 사용한 카카오 계정으로 인증해 주세요.");
+        }
+    }
+
+    static AuthException deletionProofRequired() {
+        return new AuthException(400, "KAKAO_REAUTH_REQUIRED", "카카오로 다시 인증해 주세요.");
+    }
+
+    private void verifyPassword(AuthRepository.Account user, String password) {
         boolean matches = matches(password,
                 user == null || user.passwordHash() == null ? dummyHash : user.passwordHash());
         if (user == null || user.deletedAt() != null) {
@@ -249,7 +273,6 @@ public class AuthService {
             throw AuthException.credentials();
         }
         repository.clearFailures(user.id());
-        return new LoginResult(issue(user.id(), "MEMBER"), me(user.id()));
     }
 
     @Transactional
@@ -285,13 +308,11 @@ public class AuthService {
     }
 
     @Transactional
-    public void delete(AuthenticatedUser user, String password, String confirmNickname) {
+    public void delete(AuthenticatedUser user, String password, String verifiedKakaoId) {
         requireMember(user.userId());
         var account = account(user.userId(), true);
         if (account.passwordHash() == null) {
-            if (!account.nickname().equals(confirmNickname)) {
-                throw new AuthException(400, "CONFIRMATION_REQUIRED", "현재 닉네임을 정확히 입력해 주세요.");
-            }
+            if (verifiedKakaoId == null || !verifiedKakaoId.equals(account.kakaoId())) throw deletionProofRequired();
         } else if (password == null || !matches(password, account.passwordHash())) {
             throw AuthException.credentials();
         }

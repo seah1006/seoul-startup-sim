@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -22,9 +23,20 @@ public class KakaoClient {
     private final String secret;
     private final String redirect;
 
+    private final URI tokenEndpoint;
+    private final URI memberEndpoint;
+
+    @Autowired
     public KakaoClient(ObjectMapper json, @Value("${KAKAO_REST_API_KEY:}") String key,
             @Value("${KAKAO_CLIENT_SECRET:}") String secret,
             @Value("${KAKAO_REDIRECT_URI:}") String redirect) {
+        this(json, key, secret, redirect, URI.create("https://kauth.kakao.com/oauth/token"),
+                URI.create("https://kapi.kakao.com/v2/user/me"));
+    }
+
+    KakaoClient(ObjectMapper json, String key, String secret, String redirect, URI tokenEndpoint, URI memberEndpoint) {
+        this.tokenEndpoint = tokenEndpoint;
+        this.memberEndpoint = memberEndpoint;
         this.json = json;
         this.key = key;
         this.secret = secret;
@@ -35,11 +47,12 @@ public class KakaoClient {
         return !key.isBlank() && !redirect.isBlank();
     }
 
-    public String authorizeUrl(String state) {
-        return UriComponentsBuilder.fromUriString("https://kauth.kakao.com/oauth/authorize")
+    public String authorizeUrl(String state, boolean reauth) {
+        var builder = UriComponentsBuilder.fromUriString("https://kauth.kakao.com/oauth/authorize")
                 .queryParam("response_type", "code").queryParam("client_id", "{key}")
-                .queryParam("redirect_uri", "{redirect}").queryParam("state", "{state}")
-                .encode().buildAndExpand(key, redirect, state).toUriString();
+                .queryParam("redirect_uri", "{redirect}").queryParam("state", "{state}");
+        if (reauth) builder.queryParam("prompt", "login");
+        return builder.encode().buildAndExpand(key, redirect, state).toUriString();
     }
 
     public String memberId(String code) {
@@ -47,10 +60,13 @@ public class KakaoClient {
                 + "&redirect_uri=" + encode(redirect) + "&code=" + encode(code);
         if (!secret.isBlank()) form += "&client_secret=" + encode(secret);
         try {
-            var exchange = send("https://kauth.kakao.com/oauth/token", form, null);
+            var exchange = send(HttpRequest.newBuilder(tokenEndpoint).timeout(TIMEOUT)
+                    .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(form)).build());
             String access = json.readTree(exchange).path("access_token").asText("");
             if (access.isBlank()) throw unavailable();
-            var profile = send("https://kapi.kakao.com/v2/user/me", "property_keys=%5B%5D", access);
+            var profile = send(HttpRequest.newBuilder(memberEndpoint).timeout(TIMEOUT)
+                    .header("Authorization", "Bearer " + access).GET().build());
             var id = json.readTree(profile).path("id");
             if (!id.isIntegralNumber() || !id.canConvertToLong() || id.asLong() <= 0) throw unavailable();
             return Long.toString(id.asLong());
@@ -63,12 +79,8 @@ public class KakaoClient {
         }
     }
 
-    private String send(String url, String form, String access) throws java.io.IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(URI.create(url)).timeout(TIMEOUT)
-                .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
-                .POST(HttpRequest.BodyPublishers.ofString(form));
-        if (access != null) request.header("Authorization", "Bearer " + access);
-        var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    private String send(HttpRequest request) throws java.io.IOException, InterruptedException {
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) throw unavailable();
         return response.body();
     }

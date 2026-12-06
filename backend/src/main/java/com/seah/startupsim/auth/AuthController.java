@@ -29,7 +29,7 @@ public class AuthController {
     public record PasswordChange(String currentPassword, String newPassword) {
     }
 
-    public record Deletion(String password, String confirmNickname) {
+    public record Deletion(String password, String deletionToken) {
     }
 
     @PostMapping("/signup")
@@ -69,19 +69,19 @@ public class AuthController {
     @DeleteMapping("/me")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal AuthenticatedUser user, @RequestBody Deletion request) {
-        service.delete(user, request.password(), request.confirmNickname());
+        kakao.delete(user, request.password(), request.deletionToken());
     }
-    public record KakaoAuthorize(String mode) {}
+    public record KakaoAuthorize(String mode, String currentPassword) {}
     public record KakaoUrl(String url) {}
     public record KakaoCallback(String code, String state, Boolean agreeTerms) {}
 
     @PostMapping("/kakao/authorize")
     public KakaoUrl authorize(@RequestBody KakaoAuthorize request, @AuthenticationPrincipal AuthenticatedUser user) {
-        return new KakaoUrl(kakao.authorize(request.mode(), user));
+        return new KakaoUrl(kakao.authorize(request.mode(), request.currentPassword(), user));
     }
 
     @PostMapping("/kakao/callback")
-    public AuthService.LoginResult callback(@RequestBody KakaoCallback request, @AuthenticationPrincipal AuthenticatedUser user) {
+    public KakaoLogin.CallbackResult callback(@RequestBody KakaoCallback request, @AuthenticationPrincipal AuthenticatedUser user) {
         return kakao.callback(request.code(), request.state(), request.agreeTerms(), user);
     }
 

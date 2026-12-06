@@ -18,16 +18,16 @@ export function clearAuth() {
 }
 export const authApi = {
   config: () => request<PublicConfig>('/public-config'),
-  kakaoAuthorize: (mode: 'login' | 'link') =>
-    request<{ url: string }>('/auth/kakao/authorize', 'POST', { mode }),
+  kakaoAuthorize: (mode: 'login' | 'link' | 'reauth', currentPassword?: string) =>
+    request<{ url: string }>('/auth/kakao/authorize', 'POST', { mode, currentPassword }),
   kakaoCallback: async (code: string, state: string, agreeTerms: boolean) => {
-    const result = await request<{ token: string | null; user: UserMe }>(
+    const result = await request<{ token: string | null; user: UserMe; deletionToken?: string }>(
       '/auth/kakao/callback',
       'POST',
       { code, state, agreeTerms },
     );
-    setAuth(result.token);
-    return result.user;
+    if (!result.deletionToken) setAuth(result.token);
+    return result;
   },
   kakaoUnlink: async () => {
     await request('/auth/me/kakao', 'DELETE');
@@ -37,7 +37,7 @@ export const authApi = {
   save: (nickname: string) => request<UserMe>('/auth/me', 'PATCH', { nickname }),
   password: (currentPassword: string, newPassword: string) =>
     request('/auth/me/password', 'PUT', { currentPassword, newPassword }),
-  remove: async (body: { password?: string; confirmNickname?: string }) => {
+  remove: async (body: { password?: string; deletionToken?: string }) => {
     await request('/auth/me', 'DELETE', body);
     clearAuth();
   },

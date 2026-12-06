@@ -1,5 +1,6 @@
 package com.seah.startupsim.auth;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,8 +16,10 @@ import org.springframework.stereotype.Service;
 public class KakaoLogin {
     private static final Duration STATE_TTL = Duration.ofMinutes(10); // 임의 지정
     private static final Duration CONSENT_TTL = Duration.ofMinutes(5); // 임의 지정
+    private static final Duration DELETION_TTL = Duration.ofMinutes(5); // 임의 지정
     private static final int MAX_PENDING = 4096; // 임의 지정
     private final Map<String, Pending> states = new HashMap<>();
+    private final Map<String, DeletionProof> deletionProofs = new HashMap<>();
     private final KakaoClient client;
     private final AuthService auth;
     private final Clock clock;
@@ -27,23 +30,31 @@ public class KakaoLogin {
         this.clock = clock;
     }
 
-    private record Pending(boolean link, Long userId, String session, Instant expires,
+    private record Pending(String mode, Long userId, String session, Instant expires,
             String kakaoId, String codeHash) {}
 
-    public String authorize(String mode, AuthenticatedUser user) {
+    private record DeletionProof(long userId, String session, String kakaoId, Instant expires) {}
+
+    public record CallbackResult(String token, AuthService.UserMe user,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String deletionToken) {}
+
+    public String authorize(String mode, String currentPassword, AuthenticatedUser user) {
         enabled();
         boolean link = "link".equals(mode);
-        if (!link && !"login".equals(mode)) throw invalid();
-        if (link && (user == null || !"MEMBER".equals(user.role()))) {
+        boolean reauth = "reauth".equals(mode);
+        if (!link && !reauth && !"login".equals(mode)) throw invalid();
+        if ((link || reauth) && (user == null || !"MEMBER".equals(user.role()))) {
             throw new AuthException(403, "MEMBER_REQUIRED", "회원 인증이 필요합니다.");
         }
+        if (link) auth.confirmLinkPassword(user, currentPassword);
+        if (reauth) auth.requireKakaoWithdrawal(user, null);
         String state = UUID.randomUUID().toString();
-        put(state, new Pending(link, user == null ? null : user.userId(), user == null ? null : user.tokenHash(),
+        put(state, new Pending(mode, user == null ? null : user.userId(), user == null ? null : user.tokenHash(),
                 clock.instant().plus(STATE_TTL), null, null));
-        return client.authorizeUrl(state);
+        return client.authorizeUrl(state, reauth);
     }
 
-    public AuthService.LoginResult callback(String code, String state, Boolean agreed, AuthenticatedUser user) {
+    public CallbackResult callback(String code, String state, Boolean agreed, AuthenticatedUser user) {
         enabled();
         if (code == null || code.isBlank() || code.length() > 2048 || state == null || state.length() != 36) {
             throw invalid();
@@ -51,11 +62,16 @@ public class KakaoLogin {
         String codeHash = AuthService.hash(code);
         Pending pending = take(state, user, codeHash);
         String kakaoId = pending.kakaoId() == null ? client.memberId(code) : pending.kakaoId();
+        if ("reauth".equals(pending.mode())) {
+            auth.requireKakaoWithdrawal(user, kakaoId);
+            return new CallbackResult(null, auth.me(user.userId()), issueDeletion(user, kakaoId));
+        }
         try {
-            return auth.kakao(kakaoId, pending.link(), user, Boolean.TRUE.equals(agreed));
+            var result = auth.kakao(kakaoId, "link".equals(pending.mode()), user, Boolean.TRUE.equals(agreed));
+            return new CallbackResult(result.token(), result.user(), null);
         } catch (AuthException exception) {
             if (pending.kakaoId() == null && "TERMS_REQUIRED".equals(exception.code)) {
-                put(state, new Pending(false, pending.userId(), pending.session(),
+                put(state, new Pending("login", pending.userId(), pending.session(),
                         clock.instant().plus(CONSENT_TTL), kakaoId, codeHash));
             }
             throw exception;
@@ -66,14 +82,19 @@ public class KakaoLogin {
     synchronized void purgeExpired() {
         Instant now = clock.instant();
         states.values().removeIf(pending -> !pending.expires().isAfter(now));
+        deletionProofs.values().removeIf(proof -> !proof.expires().isAfter(now));
     }
 
     private synchronized void put(String state, Pending value) {
         purgeExpired();
-        if (states.size() >= MAX_PENDING) {
+        ensureCapacity();
+        states.put(state, value);
+    }
+
+    private void ensureCapacity() {
+        if (states.size() + deletionProofs.size() >= MAX_PENDING) {
             throw new AuthException(503, "KAKAO_UNAVAILABLE", "카카오 로그인을 잠시 후 다시 시도해 주세요.");
         }
-        states.put(state, value);
     }
 
     private synchronized Pending take(String state, AuthenticatedUser user, String codeHash) {
@@ -86,6 +107,30 @@ public class KakaoLogin {
         }
         states.remove(state);
         return value;
+    }
+
+    public void delete(AuthenticatedUser user, String password, String deletionToken) {
+        auth.delete(user, password, deletionToken == null ? null : consumeDeletion(user, deletionToken));
+    }
+
+    private synchronized String issueDeletion(AuthenticatedUser user, String kakaoId) {
+        purgeExpired();
+        deletionProofs.values().removeIf(proof -> proof.session().equals(user.tokenHash()));
+        ensureCapacity();
+        String token = UUID.randomUUID().toString();
+        deletionProofs.put(AuthService.hash(token), new DeletionProof(user.userId(), user.tokenHash(), kakaoId,
+                clock.instant().plus(DELETION_TTL)));
+        return token;
+    }
+
+    private synchronized String consumeDeletion(AuthenticatedUser user, String token) {
+        if (token.length() != 36) throw AuthService.deletionProofRequired();
+        String hash = AuthService.hash(token);
+        var proof = deletionProofs.get(hash);
+        if (proof == null || !proof.expires().isAfter(clock.instant()) || proof.userId() != user.userId()
+                || !proof.session().equals(user.tokenHash())) throw AuthService.deletionProofRequired();
+        deletionProofs.remove(hash);
+        return proof.kakaoId();
     }
 
     private void enabled() {

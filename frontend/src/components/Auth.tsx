@@ -220,7 +220,7 @@ export function MyAccount() {
         setNotice('다른 기기에서 로그아웃됐어요');
       }
       if (kind === 'delete') {
-        await authApi.remove({ password: b.password, confirmNickname: b.confirmNickname });
+        await authApi.remove({ password: b.password });
         nav('/');
       }
     } catch (e) {
@@ -248,6 +248,7 @@ export function MyAccount() {
           <p>카카오 계정이 연결되어 있어요.</p>
           {u.hasPassword ? (
             <form onSubmit={(e) => void act(e, 'unlink')}>
+              <p>연결을 해제하면 다른 기기에서 로그아웃됩니다.</p>
               <button disabled={busy}>카카오 연결 해제</button>
             </form>
           ) : (
@@ -285,23 +286,23 @@ export function MyAccount() {
         <div role="dialog" aria-modal="true" aria-label="회원 탈퇴 확인">
           <h2>정말 탈퇴할까요?</h2>
           <p>탈퇴하면 로그인할 수 없으며 작성자 닉네임은 변경되지만 글과 기록은 남아요.</p>
-          <form onSubmit={(e) => void act(e, 'delete')}>
-            {u.hasPassword ? (
+          {u.hasPassword ? (
+            <form onSubmit={(e) => void act(e, 'delete')}>
               <label>
                 비밀번호 확인
                 <input name="password" type="password" required autoComplete="current-password" />
               </label>
-            ) : (
-              <label>
-                현재 닉네임 확인
-                <input name="confirmNickname" required autoComplete="off" />
-              </label>
-            )}
-            <button disabled={busy}>탈퇴 확인</button>
-            <button type="button" onClick={() => setConfirm(false)}>
-              취소
-            </button>
-          </form>
+              <button disabled={busy}>탈퇴 확인</button>
+            </form>
+          ) : (
+            <>
+              <p>탈퇴하려면 가입할 때 사용한 카카오 계정으로 다시 인증해 주세요.</p>
+              <KakaoButton mode="reauth" target="/me" />
+            </>
+          )}
+          <button type="button" onClick={() => setConfirm(false)}>
+            취소
+          </button>
         </div>
       )}
       {notice && <p role="status">{notice}</p>}

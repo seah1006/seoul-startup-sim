@@ -47,6 +47,7 @@ export function mockUser(token: string | null): UserMe | undefined {
   };
 }
 const kakaoStateKey = 'sss-mock-kakao-state';
+let deletionProof: { session: string | null; value: string; expires: number } | undefined;
 export function mockAuth(
   path: string,
   method: string,
@@ -66,8 +67,28 @@ export function mockAuth(
   if (path === '/public-config')
     return { kakaoEnabled: true, contactName: '', contactEmail: '', termsVersion: '2026-12-06' };
   if (path === '/auth/kakao/authorize') {
-    if (b.mode === 'link' && user?.role !== 'MEMBER')
+    if ((b.mode === 'link' || b.mode === 'reauth') && !member)
       fail(403, 'MEMBER_REQUIRED', '회원 인증이 필요해요.');
+    if (b.mode === 'link' && member) {
+      if (!member.password) fail(400, 'PASSWORD_REQUIRED', '확인할 비밀번호가 없습니다.');
+      if (member.lockedUntil > Date.now())
+        fail(423, 'ACCOUNT_LOCKED', '잠시 후 다시 시도해 주세요.');
+      if (member.password !== b.currentPassword) {
+        if (Date.now() - member.firstFailure > 900000) {
+          member.failures = 0;
+          member.firstFailure = Date.now();
+        }
+        if (++member.failures >= 5) member.lockedUntil = Date.now() + 900000;
+        save(db);
+        if (member.lockedUntil > Date.now())
+          fail(423, 'ACCOUNT_LOCKED', '잠시 후 다시 시도해 주세요.');
+        fail(401, 'INVALID_CREDENTIALS', '아이디 또는 비밀번호를 확인해 주세요.');
+      }
+      member.failures = 0;
+      save(db);
+    }
+    if (b.mode === 'reauth' && (!member?.user.kakaoLinked || member.password))
+      fail(400, 'KAKAO_REAUTH_REQUIRED', '카카오로 다시 인증해 주세요.');
     const state = crypto.randomUUID();
     sessionStorage.setItem(
       kakaoStateKey,
@@ -88,6 +109,12 @@ export function mockAuth(
     sessionStorage.removeItem(kakaoStateKey);
     // 목 모드는 하나의 가상 카카오 계정을 사용한다.
     const existing = db.members.find((m) => !m.deleted && m.user.kakaoLinked);
+    if (pending.mode === 'reauth') {
+      if (!member || existing !== member)
+        fail(403, 'KAKAO_ACCOUNT_MISMATCH', '가입할 때 사용한 카카오 계정으로 인증해 주세요.');
+      deletionProof = { session: token, value: crypto.randomUUID(), expires: Date.now() + 300000 };
+      return { token: null, user: member.user, deletionToken: deletionProof.value };
+    }
     if (pending.mode === 'link') {
       if (!member) fail(403, 'MEMBER_REQUIRED', '회원 인증이 필요해요.');
       if (existing && existing !== member)
@@ -97,6 +124,7 @@ export function mockAuth(
       return { token: null, user: member.user };
     }
     if (existing) return issue(existing);
+    if (user?.role === 'MEMBER') fail(409, 'ALREADY_MEMBER', '내 계정에서 카카오를 연결해 주세요.');
     if (b.agreeTerms !== true) {
       if (!pending.consent)
         sessionStorage.setItem(
@@ -105,7 +133,6 @@ export function mockAuth(
         );
       fail(409, 'TERMS_REQUIRED', '약관과 개인정보처리방침에 동의해 주세요.');
     }
-    if (user?.role === 'MEMBER') fail(409, 'ALREADY_MEMBER', '이미 가입한 회원입니다.');
     const m: Member = {
       user: {
         userId: user?.userId ?? db.next++,
@@ -198,13 +225,21 @@ export function mockAuth(
   if (path === '/auth/me/kakao') {
     if (!member.user.hasPassword) fail(400, 'PASSWORD_REQUIRED', '다른 로그인 수단이 없어요.');
     member.user.kakaoLinked = false;
+    for (const t in db.sessions)
+      if (t !== token && db.sessions[t] === user.userId) delete db.sessions[t];
     save(db);
     return null;
   }
   if (!member.user.hasPassword) {
     if (method === 'PUT') fail(400, 'PASSWORD_REQUIRED', '변경할 비밀번호가 없어요.');
-    if (b.confirmNickname !== member.user.nickname)
-      fail(400, 'CONFIRMATION_REQUIRED', '현재 닉네임을 정확히 입력해 주세요.');
+    if (
+      !deletionProof ||
+      deletionProof.session !== token ||
+      deletionProof.value !== b.deletionToken ||
+      deletionProof.expires <= Date.now()
+    )
+      fail(400, 'KAKAO_REAUTH_REQUIRED', '카카오로 다시 인증해 주세요.');
+    deletionProof = undefined;
   } else if (member.password !== (b.currentPassword || b.password))
     fail(401, 'INVALID_CREDENTIALS', '비밀번호를 확인해 주세요.');
   if (method === 'PUT') {

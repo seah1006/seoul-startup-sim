@@ -6,7 +6,7 @@ import { ApiError, useMock } from '../api/client';
 import { Agreement, usePublicConfig } from './Legal';
 
 const flowKey = 'sss-kakao-flow';
-type Flow = { state: string; target: string; mode: 'login' | 'link' };
+type Flow = { state: string; target: string; mode: 'login' | 'link' | 'reauth' };
 
 export function KakaoButton({ mode, target = '/' }: { mode: Flow['mode']; target?: string }) {
   const nav = useNavigate();
@@ -14,11 +14,11 @@ export function KakaoButton({ mode, target = '/' }: { mode: Flow['mode']; target
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   if (!config?.kakaoEnabled) return null;
-  async function begin() {
+  async function begin(currentPassword?: string) {
     setBusy(true);
     setError('');
     try {
-      const { url } = await authApi.kakaoAuthorize(mode);
+      const { url } = await authApi.kakaoAuthorize(mode, currentPassword);
       const destination = new URL(url, window.location.origin);
       const state = destination.searchParams.get('state');
       if (!state) throw new Error('카카오 로그인을 시작하지 못했습니다.');
@@ -32,9 +32,33 @@ export function KakaoButton({ mode, target = '/' }: { mode: Flow['mode']; target
   }
   return (
     <>
-      <button type="button" className="kakao-button" disabled={busy} onClick={() => void begin()}>
-        {mode === 'link' ? '카카오 계정 연결' : '카카오 로그인'}
-      </button>
+      {mode === 'link' ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            const password = new FormData(event.currentTarget).get('currentPassword');
+            event.currentTarget.reset();
+            if (typeof password === 'string' && password) void begin(password);
+          }}
+        >
+          <label>
+            연결 확인용 현재 비밀번호
+            <input
+              name="currentPassword"
+              type="password"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+          <button className="kakao-button" disabled={busy}>
+            카카오 계정 연결
+          </button>
+        </form>
+      ) : (
+        <button type="button" className="kakao-button" disabled={busy} onClick={() => void begin()}>
+          {mode === 'reauth' ? '카카오로 다시 인증' : '카카오 로그인'}
+        </button>
+      )}
       {error && <p role="alert">{error}</p>}
     </>
   );
@@ -56,6 +80,8 @@ export function KakaoCallback() {
   });
   const calls = useRef<ReturnType<typeof authApi.kakaoCallback> | null>(null);
   const [consent, setConsent] = useState(false);
+  const [deletionToken, setDeletionToken] = useState<string>();
+  const [alreadyMember, setAlreadyMember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(input ? '' : '카카오 로그인을 처음부터 다시 시작해 주세요.');
   useEffect(() => {
@@ -67,13 +93,22 @@ export function KakaoCallback() {
     let active = true;
     calls.current ??= authApi.kakaoCallback(input.code, input.state, false);
     void calls.current.then(
-      () => {
-        if (active) nav(input.flow.mode === 'link' ? '/me' : input.flow.target, { replace: true });
+      (result) => {
+        if (!active) return;
+        if (input.flow.mode === 'reauth') {
+          if (result.deletionToken) setDeletionToken(result.deletionToken);
+          else setError('카카오로 다시 인증해 주세요.');
+          return;
+        }
+        nav(input.flow.mode === 'link' ? '/me' : input.flow.target, { replace: true });
       },
       (exception: ApiError) => {
         if (!active) return;
         if (exception.code === 'TERMS_REQUIRED') setConsent(true);
-        else setError(exception.message);
+        else {
+          setAlreadyMember(exception.code === 'ALREADY_MEMBER');
+          setError(exception.message);
+        }
       },
     );
     return () => {
@@ -94,13 +129,41 @@ export function KakaoCallback() {
       setBusy(false);
     }
   }
+  async function withdraw() {
+    if (!deletionToken || busy) return;
+    setBusy(true);
+    try {
+      await authApi.remove({ deletionToken });
+      nav('/', { replace: true });
+    } catch (exception) {
+      setDeletionToken(undefined);
+      setError((exception as Error).message);
+      setBusy(false);
+    }
+  }
   return (
     <section className="card">
-      <h1>{consent ? '카카오 최초 가입' : '카카오 로그인'}</h1>
+      <h1>
+        {input?.flow.mode === 'reauth'
+          ? '회원 탈퇴 확인'
+          : consent
+            ? '카카오 최초 가입'
+            : '카카오 로그인'}
+      </h1>
       {error ? (
         <>
           <p role="alert">{error}</p>
-          <Link to={input?.flow.mode === 'link' ? '/me' : '/login'}>다시 시작하기</Link>
+          <Link to={(input && input.flow.mode !== 'login') || alreadyMember ? '/me' : '/login'}>
+            다시 시작하기
+          </Link>
+        </>
+      ) : deletionToken ? (
+        <>
+          <p>카카오 본인 인증을 마쳤습니다. 탈퇴하면 로그인할 수 없으며 글과 기록은 남아요.</p>
+          <button type="button" disabled={busy} onClick={() => void withdraw()}>
+            탈퇴 확정
+          </button>{' '}
+          <Link to="/me">취소</Link>
         </>
       ) : consent ? (
         <form onSubmit={(event) => void submit(event)}>
