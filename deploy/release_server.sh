@@ -27,6 +27,7 @@ esac
 root="$HOME/$remote_dir"
 releases="$root/releases"
 state="$root/current"
+bootstrap="$root/.bootstrap"
 staging=''
 active=''
 previous=''
@@ -105,6 +106,10 @@ flock -n 8 || fail 'Another release operation is running.'
 mkdir -p -- "$releases"
 [[ ! -L "$releases" ]] || fail 'The releases directory must not be a symlink.'
 
+# Under the release lock, any exact-pattern scratch from a dead invocation is orphaned.
+find "$releases" -mindepth 1 -maxdepth 1 -type d -name '.incoming.????????' -exec rm -rf -- {} +
+find "$root" -mindepth 1 -maxdepth 1 -type f -name '.current.????????' -delete
+
 if [[ -e "$state" || -L "$state" ]]; then
   [[ -f "$state" && ! -L "$state" ]] || fail 'Invalid current release record.'
   mapfile -t records < "$state"
@@ -125,35 +130,91 @@ if [[ "$mode" == deploy || "$mode" == stage ]]; then
 fi
 
 if [[ "$mode" == stage ]]; then
-  # Do not replace a live legacy deployment. The existing load_data.ps1 uses these root paths.
-  [[ -z "$active" && ! -e "$root/app.jar" && ! -e "$root/frontend" && ! -e "$root/docker-compose.serve.yml" && ! -e "$root/Caddyfile" ]] ||
-    fail 'StageOnly is only for a fresh server. Do not run load_data.ps1 on a live deployment.'
-  existing=$(compose_at "$staging" ps --all --quiet)
-  [[ -z "$existing" ]] || fail 'StageOnly refuses existing sss containers.'
-  for path in app.jar frontend docker-compose.serve.yml Caddyfile; do mv -- "$staging/$path" "$root/$path"; done
-  compose_at "$root" up -d --wait --wait-timeout 120 db
+  [[ -z "$active" ]] || fail 'StageOnly is not allowed on a managed server.'
+  for path in app.jar frontend docker-compose.serve.yml Caddyfile; do
+    [[ ! -e "$root/$path" && ! -L "$root/$path" ]] || fail 'StageOnly refuses an existing root deployment.'
+  done
+  if [[ -e "$bootstrap" || -L "$bootstrap" ]]; then
+    release_ok "$bootstrap" || fail 'Invalid bootstrap directory; inspect before retrying.'
+    [[ -f "$bootstrap/.stage-token" && -f "$bootstrap/.stage-commit" && -f "$bootstrap/.stage-volume.yml" &&
+       $(<"$bootstrap/.stage-commit") == "$requested" ]] || fail 'Resume StageOnly with the original commit.'
+    token=$(<"$bootstrap/.stage-token")
+    [[ "$token" =~ ^[a-f0-9]{32}$ ]] || fail 'Invalid bootstrap token.'
+    stage_dir=$bootstrap
+    extra=(-f "$bootstrap/.stage-volume.yml")
+  else
+    token=${archive##*/sss-deploy-}
+    token=${token%.tgz}
+    stage_dir=$staging
+    extra=()
+  fi
+
+  # Take the real name from the resolved service mount, not a project/name concatenation.
+  volume_spec=$(compose_at "$stage_dir" "${extra[@]}" config --format json | python3 -c '
+import json, re, sys
+config = json.load(sys.stdin)
+mounts = [m for m in config["services"]["db"]["volumes"] if m["target"] == "/var/lib/postgresql/data"]
+if len(mounts) != 1 or mounts[0]["type"] != "volume":
+    sys.exit("Expected one named volume for the db data mount.")
+key = mounts[0]["source"]
+volume = config["volumes"][key]
+if volume.get("external") or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", x) for x in (key, volume["name"])):
+    sys.exit("Refusing external or invalid DB volume configuration.")
+print(key, volume["name"])
+') || fail 'Cannot resolve the Compose DB volume; no files moved.'
+  read -r volume_key volume_name <<< "$volume_spec"
+  volumes=$(docker volume ls --format '{{.Name}}') || fail 'Cannot verify existing Docker volumes; no files moved.'
+  existing=$(compose_at "$stage_dir" "${extra[@]}" ps --all --services)
+  if [[ "$stage_dir" == "$bootstrap" ]]; then
+    [[ -z "$existing" || "$existing" == db ]] || fail 'Bootstrap already has app/proxy containers; StageOnly is no longer needed.'
+    if grep -Fxq -- "$volume_name" <<< "$volumes"; then
+      owner=$(docker volume inspect --format '{{index .Labels "io.sss.bootstrap"}}' "$volume_name")
+      [[ "$owner" == "$token" ]] || fail "DB volume already exists and does not belong to this bootstrap: $volume_name."
+    elif [[ -n "$existing" ]]; then
+      fail 'A DB container exists but its expected bootstrap volume is missing.'
+    fi
+    echo 'Resuming the original bootstrap without replacing files or deleting a DB volume.'
+  else
+    [[ -z "$existing" ]] || fail 'StageOnly refuses existing sss containers.'
+    if grep -Fxq -- "$volume_name" <<< "$volumes"; then
+      fail "DB volume already exists: $volume_name. StageOnly did not move deployment files."
+    fi
+    printf '%s\n' "$token" > "$staging/.stage-token"
+    printf '%s\n' "$requested" > "$staging/.stage-commit"
+    printf 'volumes:\n  %s:\n    labels:\n      io.sss.bootstrap: "%s"\n' "$volume_key" "$token" > "$staging/.stage-volume.yml"
+    mv -T -- "$staging" "$bootstrap"
+    staging=''
+  fi
+  compose_at "$bootstrap" -f "$bootstrap/.stage-volume.yml" up -d --wait --wait-timeout 120 db
   echo 'Fresh installation staged: only DB started. Follow the documented initial data load.'
   exit 0
 fi
 
 if [[ -z "$active" ]]; then
   [[ "$mode" == deploy ]] || fail 'No release record yet; run the first managed deployment before rolling back.'
-  release_ok "$root" || fail 'Legacy artifacts are incomplete. Start and verify the existing site before switching to managed releases.'
-  [[ ! -e "$releases/legacy" && ! -L "$releases/legacy" ]] || fail 'Legacy snapshot already exists without a current record; inspect it before retrying.'
+  legacy_source=$root
+  if ! release_ok "$legacy_source"; then legacy_source=$bootstrap; fi
+  release_ok "$legacy_source" || fail 'Legacy artifacts are incomplete. Start and verify the existing site before switching to managed releases.'
   probe /api/health/db
   probe /
-  legacy_tmp="$staging/.legacy"
-  mkdir -p -- "$legacy_tmp/frontend"
-  cp -aL -- "$root/app.jar" "$root/docker-compose.serve.yml" "$root/Caddyfile" "$legacy_tmp/"
-  cp -aL -- "$root/frontend/dist" "$legacy_tmp/frontend/"
-  compose_at "$legacy_tmp" config --quiet
-  mv -T -- "$legacy_tmp" "$releases/legacy"
-  if ! write_state legacy ''; then
-    rm -rf -- "$releases/legacy"
-    fail 'Could not record legacy release; no services changed.'
+  if [[ -e "$releases/legacy" || -L "$releases/legacy" ]]; then
+    release_ok "$releases/legacy" || fail 'Orphan legacy snapshot is invalid; inspect before retrying.'
+    for path in app.jar docker-compose.serve.yml Caddyfile; do
+      cmp -s -- "$legacy_source/$path" "$releases/legacy/$path" || fail 'Orphan legacy snapshot differs from the live files; inspect before retrying.'
+    done
+    diff -qr -- "$legacy_source/frontend/dist" "$releases/legacy/frontend/dist" > /dev/null || fail 'Orphan legacy frontend differs from the live files; inspect before retrying.'
+    echo 'Reusing the verified matching legacy snapshot from the previous attempt.'
+  else
+    legacy_tmp="$staging/.legacy"
+    mkdir -p -- "$legacy_tmp/frontend"
+    cp -aL -- "$legacy_source/app.jar" "$legacy_source/docker-compose.serve.yml" "$legacy_source/Caddyfile" "$legacy_tmp/"
+    cp -aL -- "$legacy_source/frontend/dist" "$legacy_tmp/frontend/"
+    compose_at "$legacy_tmp" config --quiet
+    mv -T -- "$legacy_tmp" "$releases/legacy"
   fi
+  write_state legacy '' || fail 'Could not record legacy release; no services changed. Retry after fixing the record write.'
   active=legacy
-  echo 'Legacy app/dist/Compose/Caddy snapshot saved; original root files left alone.'
+  echo 'Legacy app/dist/Compose/Caddy snapshot saved; original files left alone.'
 fi
 
 if [[ "$mode" == rollback ]]; then
@@ -168,9 +229,9 @@ else
   if ! SSS_DEPLOY_ROOT="$root" bash "$staging/backup_server.sh" --deploy "$target"; then
     fail 'Pre-deploy DB backup failed. Check backups/backup.log; no services changed.'
   fi
+  installed=$target
   mv -T -- "$staging" "$releases/$target"
   staging=''
-  installed=$target
 fi
 
 recover=1

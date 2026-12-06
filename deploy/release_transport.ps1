@@ -25,15 +25,20 @@ function Invoke-ReleaseUpload([string[]]$Options, [string]$Server, [string]$Bund
     Invoke-Checked scp ($Options + @('-q', $Bundle, "${Server}:$RemoteBundle"))
 }
 
-function Invoke-ReleaseRemote([string[]]$Options, [string]$Server, [string]$Operation, [string]$RemoteDir,
-    [string]$BaseUrl, [string]$Release, [string]$RemoteBundle, [switch]$DryRun) {
+function Invoke-RemoteShell([string[]]$Options, [string]$Server, [string]$ScriptName, [string[]]$Arguments, [switch]$DryRun) {
     # Entrypoints validate args. tr normalizes Windows native stdin's final CRLF too.
-    $command = "tr -d '\r' | bash -s -- '$Operation' '$RemoteDir' '$BaseUrl' '$Release' '$RemoteBundle'"
+    $quoted = ($Arguments | ForEach-Object { "'$_'" }) -join ' '
+    $command = "tr -d '\r' | bash -s -- $quoted"
     if ($DryRun) {
-        Write-Host "[DryRun] ssh $(Format-SSHOptions $Options) $Server `"$command`" < deploy/release_server.sh"
+        Write-Host "[DryRun] ssh $(Format-SSHOptions $Options) $Server `"$command`" < deploy/$ScriptName"
         return
     }
-    $scriptPath = Join-Path $PSScriptRoot 'release_server.sh'
+    $scriptPath = Join-Path $PSScriptRoot $ScriptName
     (Get-Content -LiteralPath $scriptPath -Raw) | & ssh @Options $Server $command
-    if ($LASTEXITCODE -ne 0) { throw "Remote $Operation failed (ssh exit $LASTEXITCODE). Review the rollback result above; DB schema and data are not rolled back." }
+    if ($LASTEXITCODE -ne 0) { throw "Remote $ScriptName failed (ssh exit $LASTEXITCODE). Review the remote result above." }
+}
+
+function Invoke-ReleaseRemote([string[]]$Options, [string]$Server, [string]$Operation, [string]$RemoteDir,
+    [string]$BaseUrl, [string]$Release, [string]$RemoteBundle, [switch]$DryRun) {
+    Invoke-RemoteShell $Options $Server 'release_server.sh' @($Operation, $RemoteDir, $BaseUrl, $Release, $RemoteBundle) -DryRun:$DryRun
 }
