@@ -5,7 +5,12 @@ import { boardApi } from '../api/board';
 import { validPassword } from '../api/mock/auth';
 beforeEach(() => localStorage.clear());
 const signup = () =>
-  authApi.enter(true, { loginId: 'owner_1', nickname: '새 사장님', password: 'safe12345' });
+  authApi.enter(true, {
+    loginId: 'owner_1',
+    nickname: '새 사장님',
+    password: 'safe12345',
+    agreeTerms: true,
+  });
 it('게스트 전환은 같은 userId, 로그인과 로그아웃은 공용 토큰만 교체한다', async () => {
   await api.guest();
   const guest = await authApi.me();
@@ -36,8 +41,8 @@ it('회원이 작성한 글과 댓글은 현재 사용자 기준 소유권을 �
 });
 it('중복 필드와 5회 실패 잠금, 비밀번호 형식을 검증한다', async () => {
   await signup();
-  await expect(signup()).rejects.toMatchObject({ code: 'LOGIN_ID_TAKEN' });
   await authApi.logout();
+  await expect(signup()).rejects.toMatchObject({ code: 'LOGIN_ID_TAKEN' });
   for (let i = 0; i < 4; i++)
     await expect(
       authApi.enter(false, { loginId: 'owner_1', password: 'wrong' }),
@@ -59,7 +64,7 @@ it('비밀번호 변경은 다른 세션만 폐기하고 탈퇴는 현재 세션
   await expect(authApi.me()).rejects.toMatchObject({ status: 401 });
   localStorage.setItem(guestStorageKey, current);
   expect((await authApi.me()).role).toBe('MEMBER');
-  await authApi.remove('changed123');
+  await authApi.remove({ password: 'changed123' });
   expect(localStorage.getItem(guestStorageKey)).toBeNull();
 });
 it('RECORD 없는 게임은 네트워크 오류 대신 404', async () => {

@@ -2,6 +2,7 @@ package com.seah.startupsim;
 
 import com.seah.startupsim.auth.AuthException;
 import com.seah.startupsim.auth.AuthService;
+import com.seah.startupsim.auth.KakaoClient;
 import com.seah.startupsim.common.IpRateLimitFilter;
 import java.time.Clock;
 import java.time.Duration;
@@ -61,6 +62,8 @@ class AuthWebIntegrationTest {
     IpRateLimitFilter limiter;
     @MockitoBean
     Clock clock;
+    @MockitoBean
+    KakaoClient kakao;
     MockMvc mvc;
     final Instant start = Instant.parse("2026-11-18T10:00:00Z");
 
@@ -78,7 +81,7 @@ class AuthWebIntegrationTest {
         return UUID.randomUUID().toString() + "a1";
     }
 
-    MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, Map<String, String> fields) {
+    MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, Map<String, ?> fields) {
         return request.contentType("application/json").content(json.writeValueAsString(fields));
     }
 
@@ -108,7 +111,7 @@ class AuthWebIntegrationTest {
         String login = id();
         String password = secret();
         var response = mvc.perform(body(post("/api/auth/signup"), Map.of("loginId", login,
-                        "password", password, "nickname", id())).header("X-Guest-Token", guest.guestToken()))
+                        "password", password, "nickname", id(), "agreeTerms", true)).header("X-Guest-Token", guest.guestToken()))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.user.userId").value(guest.userId()))
                 .andReturn().getResponse().getContentAsString();
         String token = json.readTree(response).path("token").asText();
@@ -131,7 +134,7 @@ class AuthWebIntegrationTest {
         var guest = service.createGuest();
         mvc.perform(body(patch("/api/auth/me"), Map.of("nickname", id())).header("X-Guest-Token", guest.guestToken()))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("MEMBER_REQUIRED"));
-        mvc.perform(body(post("/api/auth/signup"), Map.of("loginId", id(), "password", "가".repeat(25) + "a1", "nickname", id())))
+        mvc.perform(body(post("/api/auth/signup"), Map.of("loginId", id(), "password", "가".repeat(25) + "a1", "nickname", id(), "agreeTerms", true)))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 
@@ -139,7 +142,7 @@ class AuthWebIntegrationTest {
     void loginLogoutAndUniformFailureMessages() throws Exception {
         String login = id();
         String password = secret();
-        service.signup(login, password, id(), null);
+        service.signup(login, password, id(), null, true);
         String wrong = secret();
         String known = mvc.perform(body(post("/api/auth/login"), Map.of("loginId", login, "password", wrong)))
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString();
@@ -159,7 +162,7 @@ class AuthWebIntegrationTest {
     @Test
     void tokenExpiresAndMemberUseExtendsExpiry() {
         var guest = service.createGuest();
-        var member = service.signup(id(), secret(), id(), null);
+        var member = service.signup(id(), secret(), id(), null, true);
         when(clock.instant()).thenReturn(start.plus(Duration.ofDays(13)));
         service.authenticate(member.token());
         when(clock.instant()).thenReturn(start.plus(Duration.ofDays(15)));
@@ -173,7 +176,7 @@ class AuthWebIntegrationTest {
     void concurrentFailuresAreCountedExactlyAndLockExpires() throws Exception {
         String login = id();
         String password = secret();
-        var member = service.signup(login, password, id(), null);
+        var member = service.signup(login, password, id(), null, true);
         try (var executor = Executors.newFixedThreadPool(10)) {
             var calls = new ArrayList<Callable<Integer>>();
             for (int index = 0; index < 10; index++) {
@@ -207,5 +210,111 @@ class AuthWebIntegrationTest {
         var versions = jdbc.queryForList("SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank", String.class);
         assertTrue(versions.indexOf("7.1") >= 0);
         assertTrue(versions.indexOf("7.1") < versions.indexOf("7.2"));
+    }
+    String authorize(String mode, String token) throws Exception {
+        when(kakao.enabled()).thenReturn(true);
+        when(kakao.authorizeUrl(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> call.getArgument(0));
+        return json.readTree(mvc.perform(kakaoRequest("authorize", Map.of("mode", mode), token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("url").asText();
+    }
+
+    MockHttpServletRequestBuilder kakaoRequest(String endpoint, Map<String, ?> payload, String token) {
+        var request = body(post("/api/auth/kakao/" + endpoint), payload)
+                .with(value -> { value.setRemoteAddr(UUID.randomUUID().toString()); return value; });
+        return token == null ? request : request.header("Authorization", "Bearer " + token);
+    }
+
+    MockHttpServletRequestBuilder callback(String state, String code, boolean agree, String token) {
+        return kakaoRequest("callback", Map.of("code", code, "state", state, "agreeTerms", agree), token);
+    }
+
+    @Test
+    void kakaoRequiresConsentConvertsGuestAndDoesNotExchangeTwice() throws Exception {
+        var guest = service.createGuest();
+        long game = jdbc.queryForObject("""
+                INSERT INTO games (user_id, seed, start_quarter, last_quarter, cash, initial_capital, settings)
+                VALUES (?, 1, 1, 1, 1000, 1000, '{}'::jsonb) RETURNING id
+                """, Long.class, guest.userId());
+        String state = authorize("login", guest.guestToken());
+        String code = id();
+        when(kakao.memberId(code)).thenReturn("500001");
+        mvc.perform(callback(state, code, false, guest.guestToken())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TERMS_REQUIRED"));
+        mvc.perform(callback(state, id(), true, guest.guestToken())).andExpect(status().isBadRequest());
+        mvc.perform(callback(state, code, true, guest.guestToken())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.userId").value(guest.userId()))
+                .andExpect(jsonPath("$.user.nickname").value(guest.nickname()))
+                .andExpect(jsonPath("$.user.kakaoLinked").value(true))
+                .andExpect(jsonPath("$.user.hasPassword").value(false));
+        org.mockito.Mockito.verify(kakao).memberId(code);
+        assertEquals(guest.userId(), jdbc.queryForObject("SELECT user_id FROM games WHERE id = ?", Long.class, game));
+        assertNotNull(jdbc.queryForObject("SELECT terms_agreed_at FROM users WHERE id = ?", java.sql.Timestamp.class, guest.userId()));
+        assertEquals("2026-12-06", jdbc.queryForObject("SELECT terms_version FROM users WHERE id = ?", String.class, guest.userId()));
+        assertThrows(AuthException.class, () -> service.authenticate(guest.guestToken()));
+    }
+
+    @Test
+    void kakaoLinksOnlyIntendedMemberAndRequiresPasswordForUnlink() throws Exception {
+        var first = service.signup(id(), secret(), id(), null, true);
+        var second = service.signup(id(), secret(), id(), null, true);
+        String code = id();
+        when(kakao.memberId(code)).thenReturn("500002");
+        String state = authorize("link", first.token());
+        mvc.perform(callback(state, code, false, second.token())).andExpect(status().isBadRequest());
+        mvc.perform(callback(state, code, false, first.token())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.kakaoLinked").value(true));
+        mvc.perform(callback(authorize("link", second.token()), code, false, second.token()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("KAKAO_ALREADY_LINKED"));
+        var guest = service.createGuest();
+        mvc.perform(callback(authorize("login", guest.guestToken()), code, false, guest.guestToken()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.user.userId").value(first.user().userId()));
+        assertEquals("GUEST", service.authenticate(guest.guestToken()).role());
+        mvc.perform(delete("/api/auth/me/kakao").header("Authorization", "Bearer " + first.token()))
+                .andExpect(status().isNoContent());
+        assertFalse(service.me(first.user().userId()).kakaoLinked());
+    }
+
+    @Test
+    void kakaoOnlyWithdrawalFreesKakaoIdAndDoesNotAllowUnlinkOrPasswordChange() throws Exception {
+        String code = id();
+        when(kakao.memberId(code)).thenReturn("500003");
+        String state = authorize("login", null);
+        var result = json.readTree(mvc.perform(callback(state, code, true, null)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        String header = "Bearer " + result.path("token").asText();
+        long userId = result.path("user").path("userId").asLong();
+        mvc.perform(callback(state, code, true, null)).andExpect(status().isBadRequest());
+        mvc.perform(delete("/api/auth/me/kakao").header("Authorization", header))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("PASSWORD_REQUIRED"));
+        mvc.perform(body(put("/api/auth/me/password"), Map.of("newPassword", secret())).header("Authorization", header))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("PASSWORD_REQUIRED"));
+        mvc.perform(body(delete("/api/auth/me"), Map.of("confirmNickname", id())).header("Authorization", header))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("CONFIRMATION_REQUIRED"));
+        mvc.perform(body(delete("/api/auth/me"), Map.of("confirmNickname", result.path("user").path("nickname").asText()))
+                .header("Authorization", header)).andExpect(status().isNoContent());
+        assertNull(jdbc.queryForObject("SELECT kakao_id FROM users WHERE id = ?", String.class, userId));
+        mvc.perform(get("/api/auth/me").header("Authorization", header)).andExpect(status().isUnauthorized());
+        String again = mvc.perform(callback(authorize("login", null), code, true, null))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertNotEquals(userId, json.readTree(again).path("user").path("userId").asLong());
+    }
+
+    @Test
+    void kakaoRejectsExpiredAndForgedStateBeforeProviderCall() throws Exception {
+        String state = authorize("login", null);
+        mvc.perform(callback(UUID.randomUUID().toString(), id(), true, null)).andExpect(status().isBadRequest());
+        when(clock.instant()).thenReturn(start.plus(Duration.ofMinutes(10)));
+        mvc.perform(callback(state, id(), true, null)).andExpect(status().isBadRequest());
+        org.mockito.Mockito.verify(kakao, org.mockito.Mockito.never()).memberId(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void disabledKakaoAndMissingSignupAgreement() throws Exception {
+        mvc.perform(get("/api/public-config")).andExpect(status().isOk()).andExpect(jsonPath("$.kakaoEnabled").value(false));
+        mvc.perform(kakaoRequest("authorize", Map.of("mode", "login"), null))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("KAKAO_DISABLED"));
+        mvc.perform(body(post("/api/auth/signup"), Map.of("loginId", id(), "password", secret(), "nickname", id()))
+                .with(value -> { value.setRemoteAddr("192.0.2.12"); return value; }))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("TERMS_REQUIRED"));
     }
 }

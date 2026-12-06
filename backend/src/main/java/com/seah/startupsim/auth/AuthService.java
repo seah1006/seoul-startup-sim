@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 가입 전환과 세션 폐기를 사용자 단위 트랜잭션으로 묶는다. */
 @Service
 public class AuthService {
+    static final String TERMS_VERSION = "2026-12-06"; // 임의 지정
     private static final java.security.SecureRandom GUEST_SUFFIX = new java.security.SecureRandom();
     private final AuthRepository repository;
     private final PasswordEncoder encoder;
@@ -31,7 +32,8 @@ public class AuthService {
         this.dummyHash = encoder.encode(UUID.randomUUID().toString());
     }
 
-    public record UserMe(long userId, String loginId, String nickname, String role, Instant createdAt) {
+    public record UserMe(long userId, String loginId, String nickname, String role, Instant createdAt,
+            boolean kakaoLinked, boolean hasPassword) {
     }
 
     public record LoginResult(String token, UserMe user) {
@@ -57,7 +59,8 @@ public class AuthService {
 
     public UserMe me(long id) {
         var user = account(id, false);
-        return new UserMe(user.id(), user.loginId(), user.nickname(), user.role(), user.createdAt());
+        return new UserMe(user.id(), user.loginId(), user.nickname(), user.role(), user.createdAt(),
+                user.kakaoId() != null, user.passwordHash() != null);
     }
 
     public void requireMember(long id) {
@@ -68,17 +71,24 @@ public class AuthService {
 
     @Transactional
     public Guest createGuest() {
+        var guest = newGuest();
+        return new Guest(issue(guest.id(), "GUEST"), guest.id(), guest.nickname());
+    }
+
+    private record NewGuest(long id, String nickname) {}
+
+    private NewGuest newGuest() {
         // 공유 페이지·랭킹에 그대로 보이므로 짧게(손님-6자리). 겹치면 몇 번 다시 뽑고, 끝내 겹치면 UUID로 물러난다.
         for (int attempt = 0; attempt < 5; attempt++) {
             String nickname = "손님-" + HexFormat.of().toHexDigits(GUEST_SUFFIX.nextInt(0x1000000)).substring(2);
             var id = repository.createGuestIfNicknameFree(nickname);
             if (id.isPresent()) {
-                return new Guest(issue(id.get(), "GUEST"), id.get(), nickname);
+                return new NewGuest(id.get(), nickname);
             }
         }
         String nickname = "손님-" + UUID.randomUUID();
         long id = repository.createGuest(nickname);
-        return new Guest(issue(id, "GUEST"), id, nickname);
+        return new NewGuest(id, nickname);
     }
 
     private String issue(long userId, String kind) {
@@ -98,7 +108,10 @@ public class AuthService {
     }
 
     @Transactional
-    public LoginResult signup(String loginId, String password, String nickname, AuthenticatedUser guest) {
+    public LoginResult signup(String loginId, String password, String nickname, AuthenticatedUser guest, Boolean agreeTerms) {
+        if (!Boolean.TRUE.equals(agreeTerms)) {
+            throw new AuthException(400, "TERMS_REQUIRED", "약관과 개인정보처리방침에 동의해 주세요.");
+        }
         validate(loginId, password, nickname);
         try {
             long id;
@@ -112,10 +125,66 @@ public class AuthService {
             } else {
                 id = repository.createMember(loginId, encoder.encode(password), nickname);
             }
+            repository.agree(id, now(), TERMS_VERSION);
             return new LoginResult(issue(id, "MEMBER"), me(id));
         } catch (DuplicateKeyException exception) {
             throw duplicate(exception);
         }
+    }
+
+    @Transactional
+    public LoginResult kakao(String kakaoId, boolean link, AuthenticatedUser requester, boolean agreed) {
+        try {
+            if (link) {
+                if (requester == null) throw AuthException.unauthorized();
+                var member = account(requester.userId(), true);
+                if (!member.role().equals("MEMBER")) throw AuthException.unauthorized();
+                if (kakaoId.equals(member.kakaoId())) return new LoginResult(null, me(member.id()));
+                if (member.kakaoId() != null) throw kakaoConflict();
+                repository.setKakao(member.id(), kakaoId, now());
+                return new LoginResult(null, me(member.id()));
+            }
+            var existing = repository.findByKakaoForUpdate(kakaoId).stream().findFirst();
+            if (existing.isPresent()) {
+                var member = existing.get();
+                if (member.lockedUntil() != null && member.lockedUntil().isAfter(clock.instant())) {
+                    throw new AuthException(423, "ACCOUNT_LOCKED", "잠시 후 다시 시도해 주세요.");
+                }
+                return new LoginResult(issue(member.id(), "MEMBER"), me(member.id()));
+            }
+            if (!agreed) throw new AuthException(409, "TERMS_REQUIRED", "약관과 개인정보처리방침에 동의해 주세요.");
+            long id;
+            if (requester == null) {
+                id = newGuest().id();
+            } else {
+                var guest = account(requester.userId(), true);
+                if (!guest.role().equals("GUEST")) {
+                    throw new AuthException(409, "ALREADY_MEMBER", "이미 가입한 회원입니다.");
+                }
+                id = guest.id();
+                revokeAll(id, null);
+            }
+            repository.setKakao(id, kakaoId, now());
+            repository.promoteGuest(id, now());
+            repository.agree(id, now(), TERMS_VERSION);
+            return new LoginResult(issue(id, "MEMBER"), me(id));
+        } catch (DuplicateKeyException exception) {
+            throw kakaoConflict();
+        }
+    }
+
+    @Transactional
+    public void unlinkKakao(AuthenticatedUser user) {
+        requireMember(user.userId());
+        var member = account(user.userId(), true);
+        if (member.passwordHash() == null) {
+            throw new AuthException(400, "PASSWORD_REQUIRED", "다른 로그인 수단이 없어 카카오 연결을 해제할 수 없습니다.");
+        }
+        repository.setKakao(member.id(), null, now());
+    }
+
+    private AuthException kakaoConflict() {
+        return new AuthException(409, "KAKAO_ALREADY_LINKED", "이미 연결된 카카오 계정이 있습니다.");
     }
 
     private AuthException duplicate(DuplicateKeyException exception) {
@@ -204,6 +273,9 @@ public class AuthService {
     public void changePassword(AuthenticatedUser user, String current, String replacement) {
         requireMember(user.userId());
         var account = account(user.userId(), true);
+        if (account.passwordHash() == null) {
+            throw new AuthException(400, "PASSWORD_REQUIRED", "변경할 비밀번호가 없습니다.");
+        }
         if (current == null || !matches(current, account.passwordHash())) {
             throw AuthException.credentials();
         }
@@ -213,10 +285,14 @@ public class AuthService {
     }
 
     @Transactional
-    public void delete(AuthenticatedUser user, String password) {
+    public void delete(AuthenticatedUser user, String password, String confirmNickname) {
         requireMember(user.userId());
         var account = account(user.userId(), true);
-        if (password == null || !matches(password, account.passwordHash())) {
+        if (account.passwordHash() == null) {
+            if (!account.nickname().equals(confirmNickname)) {
+                throw new AuthException(400, "CONFIRMATION_REQUIRED", "현재 닉네임을 정확히 입력해 주세요.");
+            }
+        } else if (password == null || !matches(password, account.passwordHash())) {
             throw AuthException.credentials();
         }
         repository.delete(user.userId(), now());

@@ -1540,3 +1540,8 @@ meter::-moz-meter-bar {
 .rank-linked { cursor: pointer; }
 .ranking-share { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .ranking-links .button { margin: 2px; }
+
+.legal-agreement { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
+.legal-agreement input[type='checkbox'] { width: 1.25rem; flex: 0 0 1.25rem; }
+.kakao-button { background: #fee500; color: #191919; border-color: #fee500; min-height: 44px; }
+.kakao-button:hover { background: #f4dc00; color: #191919; }

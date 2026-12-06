@@ -10,11 +10,14 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
     private final AuthService service;
 
-    public AuthController(AuthService service) {
+    private final KakaoLogin kakao;
+
+    public AuthController(AuthService service, KakaoLogin kakao) {
         this.service = service;
+        this.kakao = kakao;
     }
 
-    public record Signup(String loginId, String password, String nickname) {
+    public record Signup(String loginId, String password, String nickname, Boolean agreeTerms) {
     }
 
     public record Login(String loginId, String password) {
@@ -26,14 +29,14 @@ public class AuthController {
     public record PasswordChange(String currentPassword, String newPassword) {
     }
 
-    public record Deletion(String password) {
+    public record Deletion(String password, String confirmNickname) {
     }
 
     @PostMapping("/signup")
     @ResponseStatus(HttpStatus.CREATED)
     public AuthService.LoginResult signup(@RequestBody Signup request,
             @AuthenticationPrincipal AuthenticatedUser user) {
-        return service.signup(request.loginId(), request.password(), request.nickname(), user);
+        return service.signup(request.loginId(), request.password(), request.nickname(), user, request.agreeTerms());
     }
 
     @PostMapping("/login")
@@ -66,6 +69,25 @@ public class AuthController {
     @DeleteMapping("/me")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal AuthenticatedUser user, @RequestBody Deletion request) {
-        service.delete(user, request.password());
+        service.delete(user, request.password(), request.confirmNickname());
+    }
+    public record KakaoAuthorize(String mode) {}
+    public record KakaoUrl(String url) {}
+    public record KakaoCallback(String code, String state, Boolean agreeTerms) {}
+
+    @PostMapping("/kakao/authorize")
+    public KakaoUrl authorize(@RequestBody KakaoAuthorize request, @AuthenticationPrincipal AuthenticatedUser user) {
+        return new KakaoUrl(kakao.authorize(request.mode(), user));
+    }
+
+    @PostMapping("/kakao/callback")
+    public AuthService.LoginResult callback(@RequestBody KakaoCallback request, @AuthenticationPrincipal AuthenticatedUser user) {
+        return kakao.callback(request.code(), request.state(), request.agreeTerms(), user);
+    }
+
+    @DeleteMapping("/me/kakao")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unlink(@AuthenticationPrincipal AuthenticatedUser user) {
+        service.unlinkKakao(user);
     }
 }

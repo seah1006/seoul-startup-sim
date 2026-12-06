@@ -92,10 +92,15 @@ export async function request<T>(
   const gameRequest =
     /^\/(games|owners)(?:\/|$)/.test(url) ||
     (method === 'POST' && (url.startsWith('/challenges/') || url === '/weekly'));
-  const token = gameRequest ? await guest() : localStorage.getItem(guestStorageKey);
+  const token =
+    url === '/public-config'
+      ? null
+      : gameRequest
+        ? await guest()
+        : localStorage.getItem(guestStorageKey);
   if (useMock) {
     try {
-      return url.startsWith('/auth/')
+      return url.startsWith('/auth/') || url === '/public-config'
         ? (mockAuth(url, method, token, body) as T)
         : await mockRequest<T>(url, method, body, key, token);
     } catch (e) {
@@ -124,7 +129,7 @@ export async function request<T>(
       window.dispatchEvent(new Event('authchange'));
       // GET /auth/me는 로그인 상태를 확인하는 요청이다. 저장된 토큰이 무효면 지우기만 하고
       // 공개 페이지(홈 등)에서 로그인 화면으로 보내지 않는다.
-      if (!(url === '/auth/me' && method === 'GET'))
+      if (!(url === '/auth/me' && method === 'GET') && !url.startsWith('/auth/kakao/'))
         window.dispatchEvent(new Event('authrequired'));
     }
     throw new ApiError(response.status, data.message, data.code);

@@ -6,6 +6,7 @@ export function authenticate() {
     loginId: 'test_owner',
     password: 'safe12345',
     nickname: '테스트 사장님',
+    agreeTerms: true,
   }) as { token: string; user: UserMe };
   localStorage.setItem(guestStorageKey, result.token);
   return result;

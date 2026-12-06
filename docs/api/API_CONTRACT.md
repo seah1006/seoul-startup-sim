@@ -1,4 +1,4 @@
-# API 계약 v1.6 (프론트엔드 ↔ 백엔드)
+# API 계약 v1.7 (프론트엔드 ↔ 백엔드)
 
 > 프론트엔드와 백엔드가 동시에 개발할 수 있도록 먼저 정한 계약입니다. 바꿀 때는 이 문서를 먼저 고치고 커밋합니다.
 > 기준 설계: `docs/DESIGN.md` 2~8장, 12장.
@@ -353,11 +353,11 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - **게시판 쓰기(글·댓글·좋아요·신고·RECORD)는 MEMBER만** (4장의 "X-Guest-Token 필수"를 "회원 토큰 필수"로 바꾼다). 읽기와 게임은 그대로.
 
 ### 가입·로그인
-- `POST /api/auth/signup` `{ "loginId": "seah01", "password": "…", "nickname": "망원사장" }`
+- `POST /api/auth/signup` `{ "loginId": "seah01", "password": "…", "nickname": "망원사장", "agreeTerms": true }`
   - 요청에 유효한 게스트 토큰이 있으면 **그 게스트 사용자를 회원으로 전환**(같은 userId, 게임 유지). 없으면 새 사용자.
   - loginId 4~20자 영문 소문자·숫자·`_`, 유일. nickname 2~12자, 유일. password 8~64자, 영문과 숫자 포함. UTF-8 기준 72바이트 이하.
   - `201 { "token": "…", "user": UserMe }`. 중복 409 `LOGIN_ID_TAKEN` / `NICKNAME_TAKEN`, 형식 400.
-  - 전환 시 기존 게스트 토큰은 폐기된다.
+  - 가입에는 이용약관·개인정보처리방침 동의 `agreeTerms: true`가 필요하다. 미동의/누락 400 `TERMS_REQUIRED`. 전환 시 기존 게스트 토큰은 폐기된다.
 - `POST /api/auth/login` `{ "loginId", "password" }` → `200 { "token", "user": UserMe }`
   - 실패 401 `INVALID_CREDENTIALS`(아이디 존재 여부를 구분하지 않는 같은 메시지). 15분 안에 5회 실패하면 15분간 423 `ACCOUNT_LOCKED`.
 - `POST /api/auth/logout` (인증 필요) → 204, 현재 토큰 폐기
@@ -365,15 +365,15 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 ### 내 계정
 - `GET /api/auth/me` → `UserMe`
   ```json
-  { "userId": 12, "loginId": "seah01", "nickname": "망원사장", "role": "MEMBER", "createdAt": "2026-11-18T10:00:00+09:00" }
+  { "userId": 12, "loginId": "seah01", "nickname": "망원사장", "role": "MEMBER", "createdAt": "2026-11-18T10:00:00+09:00", "kakaoLinked": false, "hasPassword": true }
   ```
   게스트는 `{ "userId": 5, "loginId": null, "nickname": "손님-1a2b", "role": "GUEST", … }`
 - `PATCH /api/auth/me` `{ "nickname" }` → `UserMe` (회원만, 중복 409)
-- `PUT /api/auth/me/password` `{ "currentPassword", "newPassword" }` → 204. 현재 토큰을 뺀 **다른 세션 모두 폐기**. 현재 비밀번호 틀림 401 `INVALID_CREDENTIALS`
-- `DELETE /api/auth/me` `{ "password" }` → 204. 소프트 삭제, 닉네임 "탈퇴한 사장님", 모든 세션 폐기. 이후 같은 loginId로 재가입 불가(유일성 유지)
+- `PUT /api/auth/me/password` `{ "currentPassword", "newPassword" }` → 204. 현재 토큰을 뺀 **다른 세션 모두 폐기**. 현재 비밀번호 틀림 401 `INVALID_CREDENTIALS`, 비밀번호 없는 카카오 회원 400 `PASSWORD_REQUIRED`
+- `DELETE /api/auth/me` `{ "password" }` 또는 비밀번호 없는 회원은 `{ "confirmNickname" }` → 204. 닉네임 확인 불일치 400 `CONFIRMATION_REQUIRED`. 소프트 삭제, 닉네임 "탈퇴한 사장님", 모든 세션 폐기, `kakao_id` 해제. 같은 카카오 ID로 다시 가입 가능하나 같은 loginId로 재가입 불가(유일성 유지).
 
 ### 남용 방지
-- `POST /api/guest`, `/api/auth/signup`, `/api/auth/login`: IP당 10분 20회(설정값), 초과 429 `RATE_LIMITED`
+- `POST /api/guest`, `/api/auth/signup`, `/api/auth/login`, `/api/auth/kakao/authorize`, `/api/auth/kakao/callback`: 동일 IP당 합산 10분 20회(설정값), 초과 429 `RATE_LIMITED`
 
 
 ## 6. 진행 개편 (v1.4, TASK-010)
@@ -464,3 +464,11 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - 같은 조건 도전은 원본 게임의 버전, 주간 도전은 그 주 조건의 버전을 쓴다.
 - 이 기능 도입 전에 만든 게임과 주간 조건은 도입 시점의 콘텐츠(첫 콘텐츠 버전)에 고정된다. 진행 결과는 도입 전과 같다.
 - 서버는 기동할 때(요청을 받기 전) 현재 정의와 최신 버전의 내용을 비교해 다르면 새 버전을 게시한다. 관리자 저장도 같은 게시 과정을 거치며, 엔진에서 실행할 수 없는 정의는 게시되지 않는다(400 `CONTENT_NOT_EXECUTABLE`). 공개 API 응답 형태는 바뀌지 않는다.
+## 10. v1.7 추가: 공개 설정·카카오 인증 (TASK-015)
+
+- `GET /api/public-config` → `200 { kakaoEnabled, contactName, contactEmail, termsVersion }`. 미설정 연락처는 빈 문자열. `termsVersion`은 `2026-12-06`(임의 지정). 기존 회원 동의는 소급하지 않는다.
+- `POST /api/auth/kakao/authorize` `{ "mode": "login" | "link" }` → `200 { "url" }`. `link`는 회원만 허용(403 `MEMBER_REQUIRED`). 키 또는 리다이렉트 URI 미설정 시 두 OAuth API 모두 503 `KAKAO_DISABLED`.
+- `POST /api/auth/kakao/callback` `{ "code", "state", "agreeTerms"?: true }` → `200 { "token", "user": UserMe }`. `link`는 새 세션을 발급하지 않아 `token`은 null이다. `UserMe.loginId`는 카카오 전용 계정도 null이며, `kakaoLinked`와 `hasPassword`는 항상 boolean이다.
+- 인가 요청을 시작할 당시의 인증 여부와 동일 사용자·세션으로만 완료할 수 있다. `state`는 10분(임의 지정) 유효한 1회용이며 위조·만료·재사용·결합 불일치는 400 `INVALID_KAKAO_STATE`. 외부 인증 실패는 502 `KAKAO_UNAVAILABLE`; 임시 저장소가 가득 차면 503 `KAKAO_UNAVAILABLE`.
+- `login`: 연결된 활성 회원에게 로그인(잠금 중 423 `ACCOUNT_LOCKED`). 기존 회원 로그인으로 게스트 기록을 이전하지 않는다. 미등록 회원번호는 409 `TERMS_REQUIRED` 후 같은 `code`·`state`에 `agreeTerms: true`로 한 번 재시도한다. 서버는 회원번호와 코드 해시만 5분 동안(임의 지정) 메모리에 보관하고 공급자 토큰을 재발급받지 않는다. 게스트 사용자는 회원으로 전환되어 기존 userId·닉네임·게임을 유지하며 게스트 세션은 폐기한다. 비로그인인 경우 새 회원을 생성한다.
+- `link`: 기존 회원에만 연결. 그 계정에 같은 카카오를 연결하면 그대로 성공한다. 다른 카카오가 이미 연결되었거나 다른 회원이 해당 카카오를 쓰면 409 `KAKAO_ALREADY_LINKED`. 비밀번호가 있는 회원은 `DELETE /api/auth/me/kakao` → 204로 서비스 내부 연결을 해제할 수 있다. 카카오 전용 회원은 400 `PASSWORD_REQUIRED`. 이 삭제는 카카오 API를 호출하지 않는다.

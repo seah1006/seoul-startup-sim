@@ -4,6 +4,8 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { authApi, clearAuth } from '../api/auth';
 import type { UserMe } from '../api/auth';
 import { guestStorageKey, ApiError } from '../api/client';
+import { Agreement } from './Legal';
+import { KakaoButton } from './Kakao';
 import { validPassword } from '../api/mock/auth';
 export function useUser() {
   const [user, setUser] = useState<UserMe>();
@@ -115,7 +117,7 @@ export function Login({ signup = false }: { signup?: boolean }) {
     }
     setBusy(true);
     try {
-      await authApi.enter(signup, b);
+      await authApi.enter(signup, { ...b, agreeTerms: b.agreeTerms === 'on' });
       nav(target, { replace: true });
     } catch (e) {
       const a = e as ApiError;
@@ -136,6 +138,7 @@ export function Login({ signup = false }: { signup?: boolean }) {
   return (
     <section className="card">
       <h1>{signup ? '회원 가입' : '로그인'}</h1>
+      <KakaoButton mode="login" target={target} />
       {signup && u?.role === 'GUEST' && <p className="notice">지금 게임 기록을 그대로 가져가요</p>}
       <form onSubmit={submit}>
         <label>
@@ -169,6 +172,7 @@ export function Login({ signup = false }: { signup?: boolean }) {
             <input name="confirm" type="password" autoComplete="new-password" required />
           </label>
         )}
+        {signup && <Agreement />}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -202,6 +206,10 @@ export function MyAccount() {
     }
     setBusy(true);
     try {
+      if (kind === 'unlink') {
+        await authApi.kakaoUnlink();
+        setNotice('카카오 연결을 해제했어요.');
+      }
       if (kind === 'nickname') {
         await authApi.save(b.nickname);
         window.dispatchEvent(new Event('authchange'));
@@ -212,7 +220,7 @@ export function MyAccount() {
         setNotice('다른 기기에서 로그아웃됐어요');
       }
       if (kind === 'delete') {
-        await authApi.remove(b.password);
+        await authApi.remove({ password: b.password, confirmNickname: b.confirmNickname });
         nav('/');
       }
     } catch (e) {
@@ -225,7 +233,7 @@ export function MyAccount() {
   return (
     <section className="card">
       <h1>내 계정</h1>
-      <p>아이디: {u.loginId}</p>
+      <p>아이디: {u.loginId ?? '카카오로 가입'}</p>
       <p>가입일: {new Date(u.createdAt).toLocaleDateString('ko-KR')}</p>
       <form onSubmit={(e) => void act(e, 'nickname')}>
         <label>
@@ -234,35 +242,61 @@ export function MyAccount() {
         </label>
         <button disabled={busy}>닉네임 수정</button>
       </form>
-      <h2>비밀번호 변경</h2>
-      <form onSubmit={(e) => void act(e, 'password')}>
-        {[
-          ['currentPassword', '현재 비밀번호'],
-          ['newPassword', '새 비밀번호'],
-          ['confirm', '새 비밀번호 확인'],
-        ].map(([name, label]) => (
-          <label key={name}>
-            {label}
-            <input
-              name={name}
-              type="password"
-              required
-              autoComplete={name === 'currentPassword' ? 'current-password' : 'new-password'}
-            />
-          </label>
-        ))}
-        <button disabled={busy}>비밀번호 변경</button>
-      </form>
+      <h2>카카오 로그인</h2>
+      {u.kakaoLinked ? (
+        <>
+          <p>카카오 계정이 연결되어 있어요.</p>
+          {u.hasPassword ? (
+            <form onSubmit={(e) => void act(e, 'unlink')}>
+              <button disabled={busy}>카카오 연결 해제</button>
+            </form>
+          ) : (
+            <p>다른 로그인 수단이 없어 연결을 해제할 수 없어요.</p>
+          )}
+        </>
+      ) : (
+        <KakaoButton mode="link" target="/me" />
+      )}
+      {u.hasPassword && (
+        <>
+          <h2>비밀번호 변경</h2>
+          <form onSubmit={(e) => void act(e, 'password')}>
+            {[
+              ['currentPassword', '현재 비밀번호'],
+              ['newPassword', '새 비밀번호'],
+              ['confirm', '새 비밀번호 확인'],
+            ].map(([name, label]) => (
+              <label key={name}>
+                {label}
+                <input
+                  name={name}
+                  type="password"
+                  required
+                  autoComplete={name === 'currentPassword' ? 'current-password' : 'new-password'}
+                />
+              </label>
+            ))}
+            <button disabled={busy}>비밀번호 변경</button>
+          </form>
+        </>
+      )}
       <button onClick={() => setConfirm(true)}>회원 탈퇴</button>
       {confirm && (
         <div role="dialog" aria-modal="true" aria-label="회원 탈퇴 확인">
           <h2>정말 탈퇴할까요?</h2>
-          <p>탈퇴하면 로그인할 수 없으며 글과 기록은 익명으로 남아요.</p>
+          <p>탈퇴하면 로그인할 수 없으며 작성자 닉네임은 변경되지만 글과 기록은 남아요.</p>
           <form onSubmit={(e) => void act(e, 'delete')}>
-            <label>
-              비밀번호 확인
-              <input name="password" type="password" required autoComplete="current-password" />
-            </label>
+            {u.hasPassword ? (
+              <label>
+                비밀번호 확인
+                <input name="password" type="password" required autoComplete="current-password" />
+              </label>
+            ) : (
+              <label>
+                현재 닉네임 확인
+                <input name="confirmNickname" required autoComplete="off" />
+              </label>
+            )}
             <button disabled={busy}>탈퇴 확인</button>
             <button type="button" onClick={() => setConfirm(false)}>
               취소

@@ -26,7 +26,7 @@ public class IpRateLimitFilter extends OncePerRequestFilter {
     private final int maxIps;
     private final Map<String,ArrayDeque<Long>> requests=new HashMap<>();
     public IpRateLimitFilter(
-            @Value("${app.security.ip-rate-limit.paths:/api/guest,/api/auth/signup,/api/auth/login}") String paths,
+            @Value("${app.security.ip-rate-limit.paths:/api/guest,/api/auth/signup,/api/auth/login,/api/auth/kakao/authorize,/api/auth/kakao/callback}") String paths,
             @Value("${app.security.ip-rate-limit.max-requests:20}") int limit,
             @Value("${app.security.ip-rate-limit.window-seconds:600}") long seconds,
             @Value("${app.security.trust-proxy:false}") boolean trustProxy,
