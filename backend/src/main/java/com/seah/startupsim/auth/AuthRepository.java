@@ -16,14 +16,14 @@ public class AuthRepository {
     }
 
     public record Account(long id, String loginId, String nickname, String role,
-            String passwordHash, Instant createdAt, Instant lockedUntil, Instant deletedAt) {
+            String passwordHash, String kakaoId, Instant createdAt, Instant lockedUntil, Instant deletedAt) {
     }
 
 
     private List<Account> find(String condition, Object... args) {
         return jdbc.query("SELECT * FROM users WHERE " + condition, (rs, row) -> new Account(
                 rs.getLong("id"), rs.getString("login_id"), rs.getString("nickname"), rs.getString("role"),
-                rs.getString("password_hash"), rs.getTimestamp("created_at").toInstant(),
+                rs.getString("password_hash"), rs.getString("kakao_id"), rs.getTimestamp("created_at").toInstant(),
                 instant(rs.getTimestamp("locked_until")), instant(rs.getTimestamp("deleted_at"))), args);
     }
 
@@ -33,6 +33,22 @@ public class AuthRepository {
 
     public List<Account> findByLoginForUpdate(String loginId) {
         return find("login_id = ? FOR UPDATE", loginId);
+    }
+
+    public List<Account> findByKakaoForUpdate(String kakaoId) {
+        return find("kakao_id = ? AND deleted_at IS NULL FOR UPDATE", kakaoId);
+    }
+
+    public void setKakao(long id, String kakaoId, Timestamp now) {
+        jdbc.update("UPDATE users SET kakao_id = ?, updated_at = ? WHERE id = ?", kakaoId, now, id);
+    }
+
+    public void agree(long id, Timestamp now, String version) {
+        jdbc.update("UPDATE users SET terms_agreed_at = ?, terms_version = ? WHERE id = ?", now, version, id);
+    }
+
+    public void promoteGuest(long id, Timestamp now) {
+        jdbc.update("UPDATE users SET role = 'MEMBER', is_guest = false, updated_at = ? WHERE id = ?", now, id);
     }
 
     public long createGuest(String nickname) {
@@ -118,7 +134,7 @@ public class AuthRepository {
 
     public void delete(long id, Timestamp now) {
         jdbc.update("""
-                UPDATE users SET deleted_at = ?, nickname = '탈퇴한 사장님', updated_at = ? WHERE id = ?
+                UPDATE users SET deleted_at = ?, nickname = '탈퇴한 사장님', kakao_id = NULL, updated_at = ? WHERE id = ?
                 """, now, now, id);
     }
 

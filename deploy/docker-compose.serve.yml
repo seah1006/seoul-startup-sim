@@ -23,6 +23,11 @@ services:
     command: [java, -Xmx256m, '-XX:MaxMetaspaceSize=128m', '-XX:+UseSerialGC', -Xss512k, '-XX:TieredStopAtLevel=1', -jar, /app/app.jar]
     environment:
       SPRING_PROFILES_ACTIVE: serve
+      KAKAO_REST_API_KEY: ${KAKAO_REST_API_KEY:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_REDIRECT_URI: ${KAKAO_REDIRECT_URI:-}
+      LEGAL_CONTACT_NAME: ${LEGAL_CONTACT_NAME:-}
+      LEGAL_CONTACT_EMAIL: ${LEGAL_CONTACT_EMAIL:-}
       DB_URL: jdbc:postgresql://db:5432/seoul_startup_sim
       DB_USERNAME: ${DB_USERNAME:?required}
       DB_PASSWORD: ${DB_PASSWORD:?required}

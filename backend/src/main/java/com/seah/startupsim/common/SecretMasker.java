@@ -16,6 +16,8 @@ public class SecretMasker {
     private String databasePassword = "";
     @org.springframework.beans.factory.annotation.Value("${KAKAO_CLIENT_SECRET:}")
     private String kakaoClientSecret = "";
+    @org.springframework.beans.factory.annotation.Value("${KAKAO_REST_API_KEY:}")
+    private String kakaoRestKey = "";
     @org.springframework.beans.factory.annotation.Value("${app.auth.kakao.client-secret:}")
     private String kakaoConfiguredSecret = "";
     public SecretMasker(ExternalProperties properties) {
@@ -29,7 +31,7 @@ public class SecretMasker {
         String result = text;
         for (String key :
                 new String[] {
-                    properties.getSeoul().getApiKey(), properties.getDatagokr().getServiceKey(), adminPassword, databasePassword, kakaoClientSecret, kakaoConfiguredSecret
+                    properties.getSeoul().getApiKey(), properties.getDatagokr().getServiceKey(), adminPassword, databasePassword, kakaoClientSecret, kakaoConfiguredSecret, kakaoRestKey
                 }) {
             if (key != null && !key.isBlank()) {
                 result = result.replace(key, "****");

@@ -1,3 +1,5 @@
+import { KakaoCallback } from './components/Kakao';
+import { Legal } from './components/Legal';
 import BoardList from './components/BoardList';
 import BoardDetail from './components/BoardDetail';
 import { BoardEdit, BoardWrite } from './components/BoardEditor';
@@ -31,6 +33,9 @@ function AppShell() {
         <Routes>
           <Route path="/login" element={<Login key="login" />} />
           <Route path="/signup" element={<Login key="signup" signup />} />
+          <Route path="/auth/kakao/callback" element={<KakaoCallback />} />
+          <Route path="/privacy" element={<Legal privacy />} />
+          <Route path="/terms" element={<Legal />} />
           <Route path="/me" element={<MyAccount />} />
           <Route path="/" element={<Home />} />
           <Route path="/board" element={<BoardList />} />
@@ -77,6 +82,11 @@ function AppShell() {
         </Routes>
       </main>
       <footer>
+        <nav aria-label="서비스 정책">
+          <Link to="/privacy">개인정보처리방침</Link>
+          {' · '}
+          <Link to="/terms">이용약관</Link>
+        </nav>
         출처: 서울 열린데이터광장 상권분석서비스 · 공공데이터포털 소상공인 상가정보. 게임 속 반응과
         이벤트는 가상입니다.
       </footer>

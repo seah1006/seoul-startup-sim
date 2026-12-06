@@ -31,7 +31,7 @@ public class ApiSecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/signup", "/api/auth/login").permitAll()
+                        .requestMatchers("/api/auth/signup", "/api/auth/login", "/api/auth/kakao/authorize", "/api/auth/kakao/callback").permitAll()
                         .requestMatchers("/api/auth/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(errors -> errors
