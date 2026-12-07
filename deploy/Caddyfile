@@ -17,3 +17,11 @@
         file_server
     }
 }
+
+# 같은 서버의 호가 거래소(hoga-exchange). 이 파일은 배포 때 서버 Caddyfile을 통째로 덮어쓰므로 여기서 함께 관리한다.
+# 지우면 호가 공개 주소가 HTTPS부터 실패한다(2026-12-05~07 실제 장애). /metrics는 외부에 노출하지 않는다.
+hoga-158-180-72-47.sslip.io {
+	@metrics path /metrics /metrics/ /metrics/*
+	respond @metrics 404
+	reverse_proxy hoga:8080
+}
