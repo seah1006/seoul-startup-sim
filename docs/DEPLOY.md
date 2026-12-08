@@ -19,10 +19,10 @@ pwsh -NoProfile -File .\deploy\deploy_server.ps1 -Server $server -Key $key -Smok
 ```
 
 1. 깨끗한 작업트리인지 확인하고 `origin/main`을 갱신한다. `HEAD`가 `origin/main`과 일치하며 해당 SHA에 대한 최신 `main` push의 `CI`(`.github/workflows/ci.yml`)가 `completed/success`인지 GitHub 공개 API에서 확인한다. PR·작업 브랜치의 성공은 대신 쓸 수 없다. 토큰은 쓰지 않는다. 네트워크 오류·API 한도·CI 없음/실패/진행 중이면 중단한다. `-Force`는 이 사전 검사만 경고와 함께 우회한다. 백업·헬스 확인·롤백은 우회하지 못한다. 작업트리가 더러우면 SHA가 실제 배포 내용과 다를 수 있으므로 그대로 우회하는 것은 권장하지 않는다.
-2. PC에서 `bootJar`, `npm ci`, `VITE_USE_MOCK=false npm run build`를 실행한다. 앱·프런트·Compose·Caddy 설정·백업 스크립트를 임시 묶음으로 올린다. 서버 `.env`는 읽기만 하며 묶음에 포함하거나 덮어쓰지 않는다. 비대화형 SSH에 사용할 키 또는 에이전트와 사전 확인된 호스트 키가 필요하다.
-3. 첫 일반 배포면 기존 공개 홈/DB 헬스가 200인지 보고, `~/sss`(새 설치는 `.bootstrap/`)의 기존 jar/dist/Compose/Caddyfile을 `releases/legacy`로 복사한다. 원래 파일과 DB는 그대로 둔다. 기존 사이트가 죽어 있거나 파일이 없으면 기존 상태를 먼저 확인·복구한다. 첫 전환 전 `docker compose up --help`에 `--wait`/`--wait-timeout`이 있는지 확인하고, 디스크에 기존 파일 복사, 신규 릴리스, 새 DB 덤프 공간이 모두 있는지 확인한다.
+2. PC에서 `bootJar`, `npm ci`, `VITE_USE_MOCK=false npm run build`를 실행한다. 앱·프런트·Compose·Caddy 설정·백업 스크립트를 임시 묶음으로 올린다. 묶음의 `frontend/dist/release-id.txt`에는 줄바꿈 없이 40자리 커밋 SHA를 넣는다. 커밋에 `V18__kakao_login_consent.sql`이 있으면 `release-features`에 `kakao-login`을 넣는다(두 파일명과 기능 표식은 임의 지정). 서버 `.env`는 읽기만 하며 묶음에 포함하거나 덮어쓰지 않는다. 비대화형 SSH에 사용할 키 또는 에이전트와 사전 확인된 호스트 키가 필요하다.
+3. 첫 일반 배포면 대상 서버의 Caddy로 기존 사이트를 확인한 뒤, `~/sss`(새 설치는 `.bootstrap/`)의 기존 jar/dist/Compose/Caddyfile을 `releases/legacy`로 복사한다. 원래 파일과 DB는 그대로 둔다. 기존 사이트가 죽어 있거나 파일이 없으면 기존 상태를 먼저 확인·복구한다. 첫 전환 전 `docker compose up --help`에 `--wait`/`--wait-timeout`이 있는지 확인하고, 디스크에 기존 파일 복사, 신규 릴리스, 새 DB 덤프 공간이 모두 있는지 확인한다.
 4. 번들 속 `backup_server.sh --deploy <전체 SHA>`로 배포 직전 `pg_dump -Fc`를 생성한다. 실패하면 기존 서비스는 재기동하지 않는다. 배포 백업은 `~/sss/backups/deploy/sss-deploy-<KST 시각>-<SHA>.dump`, 최근 완료 **3개(임의 지정)**다. 일일 크론 백업·PC의 일일 백업 내려받기와 별개이며 같은 백업 잠금을 사용한다. 크론 백업 시간과 겹치면 완료를 기다린 뒤 재시도한다. 상세 백업 오류는 `~/sss/backups/backup.log`를 확인한다.
-5. `~/sss/releases/<전체 SHA>/`에서 앱과 Caddy만 재생성한다. Compose 프로젝트 `sss`, 기존 DB 컨테이너·볼륨·네트워크는 그대로다. 서비스 재생성 중에는 잠깐 오류가 날 수 있다. Spring Boot 기동 완료 로그, 공개 `/api/health/db`와 `/`의 정확한 HTTP 200을 확인한다. `-BaseUrl`을 생략하면 기존 공개 HTTPS 주소를 사용한다. 별도 서버를 사용하는 경우 올바른 공개 주소를 명시한다.
+5. `~/sss/releases/<전체 SHA>/`에서 앱과 Caddy만 재생성한다. Compose 프로젝트 `sss`, 기존 DB 컨테이너·볼륨·네트워크는 그대로다. 서비스 재생성 중에는 잠깐 오류가 날 수 있다. Spring Boot 기동 완료 로그와 `/api/health/db`, `/`의 정확한 HTTP 200을 확인한다. `curl --resolve`로 공개 URL의 호스트명과 TLS 검증을 그대로 쓰되 DNS·HTTP 프록시를 우회하여 **배포 대상 서버 자신의 Caddy**(`127.0.0.1`, 임의 지정)에 연결한다. `/release-id.txt`도 HTTP 200이며 본문이 활성화할 SHA와 바이트 단위로 같아야 한다. 파일이 없어서 SPA의 `index.html`이 HTTP 200으로 응답해도 실패한다. 표식 도입 전 기존 릴리스는 경고하고 SHA 대조만 생략한다. `-BaseUrl` 기본값은 기존 공개 HTTPS 주소다. 다른 서버라면 그 Caddy에 구성된 실제 호스트와 포트를 명시한다. 이 확인은 외부 DNS·방화벽 도달성을 검증하지 않으므로 필요하면 PC의 `-Smoke`로 따로 확인한다.
 6. 성공하면 `~/sss/current`에 현재, 직전 릴리스 ID를 순서대로 원자적으로 기록한다. 이 파일은 심볼릭 링크가 아니라 운영 기록이다. Compose는 선택한 절대 릴리스 경로와 루트 `.env`를 사용한다. 릴리스는 최근 **3개(임의 지정)** 이내로 정리하되 현재·직전은 우선 보존한다. 첫 레거시 사본도 개수에 포함한다. 루트에 남은 레거시 파일은 이후 배포에 사용되지 않는다.
 7. `-Smoke`는 검증 완료 후 PC에서 `BASE_URL`을 지정해 `npm run e2e:smoke`만 실행한다(읽기 전용). 사전에 `frontend`에서 `npx playwright install chromium`이 필요하다. 이 선택 검사가 실패하면 배포가 유지되고 명령은 실패로 종료한다. Playwright나 지도 설정도 원인일 수 있으므로 아래 절차로 필요할 때만 롤백한다.
 
@@ -32,7 +32,8 @@ pwsh -NoProfile -File .\deploy\deploy_server.ps1 -Server $server -Key $key -Smok
 
 - 기동 또는 필수 확인이 실패하면 이전 릴리스의 앱·프런트·Compose·Caddy 설정으로 자동 복구하고 같은 확인을 수행한다. 복구가 성공해도 원래 명령은 실패로 끝난다. 자동 복구까지 실패하면 두 릴리스를 보존하고 경고한다. 이때 `current`는 마지막으로 검증된 기록이지 현재 실제 컨테이너를 보증하지 않는다. 서버 SSH 단절로 원격 상태를 받지 못했거나 호스트가 중단됐다면 다시 배포하기 전에 `current`, `sss` 컨테이너와 공개 헬스를 확인한다. 원격 스크립트가 시작되지 않았거나 강제 종료된 경우 `/tmp/sss-deploy-*.tgz`가 남을 수 있다. 다음 실행은 배포 잠금 아래에서 중단된 `.incoming.*`·임시 기록을 정리하고, `current` 없이 남은 `legacy`는 기존 jar/dist/설정과 일치할 때만 다시 사용한다.
 - 수동 롤백도 앱과 Caddy만 재생성하고 같은 확인을 수행한다. 인수 없이 실행하면 마지막 활성화 직전 릴리스, `-Commit`으로 전체 SHA 또는 최초 스냅샷 `legacy`를 지정하면 해당 보존본으로 이동한다. 수동 롤백 후에는 방금 떠난 릴리스가 새 직전이다. 보존된 동일 SHA를 다시 활성화하려면 배포가 아니라 수동 롤백의 `-Commit`을 사용한다.
-- **DB의 Flyway 이력, 스키마, 데이터는 자동·수동 롤백 모두 되돌리지 않는다.** 새 마이그레이션 때문에 이전 앱 기동이 불가능할 수 있다. DB 복구는 백업과 이후 변경분 손실을 검토한 뒤 별도 운영 결정으로 한다. `load_data.ps1`은 최초 데이터 설치 전용이며 운영 롤백에 쓰면 안 된다.
+- 자동 복구와 수동 롤백 모두 지원 표식이 없는 릴리스(기존 릴리스와 표식 없는 `legacy` 포함)를 활성화하기 전에 DB를 읽기 전용으로 확인한다. 탈퇴하지 않은 `MEMBER` 중 `kakao_id`는 있고 `password_hash`는 없는 회원이 1명이라도 있거나 DB 조회가 실패하면 이전 릴리스를 활성화하지 않는다. `kakao_id` 컬럼이 없거나 해당 회원이 0명이면 이 검사로는 차단하지 않으므로 첫 V18 배포가 실패해도 카카오 전용 회원이 없다면 자동 복구를 시도한다. 우회 옵션은 없다. 거부되면 카카오 로그인 호환 패치로 전진 복구한다.
+- **DB의 Flyway 이력, 스키마, 데이터는 자동·수동 롤백 모두 되돌리지 않는다.** 카카오 전용 회원 검사는 다른 마이그레이션의 호환성을 보장하지 않는다. DB 복구는 백업과 이후 변경분 손실을 검토한 뒤 별도 운영 결정으로 한다. `load_data.ps1`은 최초 데이터 설치 전용이며 운영 롤백에 쓰면 안 된다.
 
 ```powershell
 pwsh -NoProfile -File .\deploy\rollback_server.ps1 -Server $server -Key $key -DryRun
@@ -43,7 +44,7 @@ pwsh -NoProfile -File .\deploy\rollback_server.ps1 -Server $server -Key $key
 ### 롤백 후 기능 호환 확인
 
 - `/api/health/db` 200과 Flyway 기동 로그는 앱이 DB에 연결됨을 보여줄 뿐, 기능 호환을 보장하지 않는다.
-- V18 적용 후 카카오만으로 가입·전환한 계정에는 이전 앱이 쓸 수 있는 비밀번호가 없다. 카카오 로그인 지원 이전 앱으로 돌아가면 이 계정은 로그인할 수 없다. 비밀번호 계정 로그인과 별개로 카카오 로그인·기존 회원 연동·게스트 전환을 각각 확인한다.
+- 카카오 로그인을 지원하는 릴리스에서는 비밀번호 로그인과 별개로 카카오 로그인·기존 회원 연동·게스트 전환을 각각 확인한다. 롤백 가드는 실행 시점에 존재하는 카카오 전용 회원을 보호하기 위한 검사이며, 실제 로그인 동작을 검증하지는 않는다.
 - 홈·지도·랭킹·커뮤니티 목록을 읽기 스모크로 확인하고, 테스트 계정으로 기존 게임/게시글 조회, 가입·동의, 관리자 접속과 적용된 보안 헤더·공개 `/actuator` 차단도 확인한다. 지원이 빠진 기능이나 보안 설정이 있으면 오래 유지하지 말고 호환 패치로 전진 복구한다. 운영 DB를 되돌리거나 계정에 임의 비밀번호를 부여하지 않는다.
 
 ## 분기 데이터 갱신

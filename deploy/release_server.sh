@@ -13,7 +13,18 @@ sha_pattern='^[a-f0-9]{40}$'
 id_pattern='^([a-f0-9]{40}|legacy)$'
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ "$remote_dir" =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Invalid server directory.'
-[[ "$base_url" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail 'Invalid probe URL.'
+[[ "$base_url" =~ ^(https?)://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]] || fail 'Invalid probe URL.'
+probe_scheme=${BASH_REMATCH[1]}
+probe_host=${BASH_REMATCH[2]}
+probe_port=${BASH_REMATCH[4]}
+if [[ -z "$probe_port" ]]; then
+  if [[ "$probe_scheme" == https ]]; then probe_port=443; else probe_port=80; fi
+else
+  probe_port=$((10#$probe_port))
+  (( probe_port >= 1 && probe_port <= 65535 )) || fail 'Invalid probe port.'
+fi
+# 루프백 주소는 임의 지정. URL의 Host와 TLS SNI는 유지하고 이 서버의 Caddy에 연결한다.
+probe_curl=(curl -q --silent --show-error --noproxy '*' --resolve "$probe_host:$probe_port:127.0.0.1" --max-time 5)
 case "$mode" in
   deploy|stage)
     [[ "$requested" =~ $sha_pattern && "$archive" =~ ^/tmp/sss-deploy-[a-f0-9]{32}\.tgz$ ]] || fail 'Invalid release or upload path.'
@@ -46,15 +57,63 @@ release_ok() {
      -s "$dir/docker-compose.serve.yml" && -s "$dir/Caddyfile" ]]
 }
 probe() {
-  local path=$1 attempt status
+  local path=$1 expected=${2:-} attempt status
   for ((attempt=1; attempt<=12; attempt++)); do
-    if status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 5 "$base_url$path") && [[ "$status" == 200 ]]; then
+    if [[ -n "$expected" ]]; then
+      # 상태 코드를 본문 뒤에 붙여 한 번에 바이트 단위로 비교한다. SPA 폴백의 200도 거부한다.
+      if "${probe_curl[@]}" --write-out '%{http_code}' "$base_url$path" | cmp -s -- - <(printf '%s200' "$expected"); then
+        printf 'HTTP 200: %s%s (릴리스 %s 일치)\n' "$base_url" "$path" "$expected"
+        return 0
+      fi
+    elif status=$("${probe_curl[@]}" --output /dev/null --write-out '%{http_code}' "$base_url$path") && [[ "$status" == 200 ]]; then
       printf 'HTTP 200: %s%s\n' "$base_url" "$path"
       return 0
     fi
     if (( attempt < 12 )); then sleep 5; fi
   done
-  printf 'HTTP probe failed: %s%s (last status=%s)\n' "$base_url" "$path" "${status:-unknown}" >&2
+  if [[ -n "$expected" ]]; then
+    printf '릴리스 확인 실패: %s%s에서 HTTP 200과 릴리스 %s의 정확한 본문이 필요합니다.\n' "$base_url" "$path" "$expected" >&2
+  else
+    printf 'HTTP probe failed: %s%s (last status=%s)\n' "$base_url" "$path" "${status:-unknown}" >&2
+  fi
+  return 1
+}
+verify_site() {
+  # Caddy의 /srv에 마운트되는 dist 안의 파일명은 임의 지정.
+  local id=$1 marker="$2/frontend/dist/release-id.txt" expected=$1
+  probe /api/health/db && probe / || return 1
+  if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+    printf '경고: 릴리스 %s에는 식별자 파일이 없어 프런트 릴리스 대조만 생략합니다.\n' "$id" >&2
+    return 0
+  fi
+  [[ -f "$marker" && ! -L "$marker" && -r "$marker" ]] || return 1
+  # 최초 설치 번들의 사본도 legacy로 보관하므로, 이 경우 실제 SHA는 사본의 표식을 따른다.
+  if [[ "$id" == legacy ]]; then expected=$(<"$marker"); fi
+  [[ "$expected" =~ $sha_pattern ]] && cmp -s -- "$marker" <(printf '%s' "$expected") || return 1
+  probe /release-id.txt "$expected"
+}
+rollback_count() {
+  # 비밀번호 등은 컨테이너 안에 둔다. 접속·쿼리 제한 각 5초는 임의 지정.
+  compose_at "$1" exec -T db sh -ec '
+    PGCONNECT_TIMEOUT=5 PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" \
+      exec psql -X -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAc "$1"
+  ' sh "$2" 2>/dev/null
+}
+rollback_allowed() {
+  local id=$1 dir="$releases/$1" has_column count
+  # 기능 표식 파일명과 값은 임의 지정. 없는 기존 릴리스는 미지원으로 본다.
+  if [[ -f "$dir/release-features" ]] && grep -Fxq kakao-login "$dir/release-features"; then return 0; fi
+  if has_column=$(rollback_count "$dir" "SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.users'::regclass AND attname = 'kakao_id' AND attnum > 0 AND NOT attisdropped"); then
+    if [[ "$has_column" == 0 ]]; then return 0; fi
+    if [[ "$has_column" == 1 ]] && count=$(rollback_count "$dir" "SELECT count(*) FROM public.users WHERE kakao_id IS NOT NULL AND password_hash IS NULL AND deleted_at IS NULL AND role = 'MEMBER'"); then
+      if [[ "$count" == 0 ]]; then return 0; fi
+      if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+        printf '롤백 거부: 활성 카카오 전용 회원 %s명이 릴리스 %s에서 로그인할 수 없습니다. 카카오 로그인 호환 패치로 전진 복구하세요.\n' "$count" "$id" >&2
+        return 1
+      fi
+    fi
+  fi
+  printf '롤백 거부: 릴리스 %s의 카카오 로그인 DB 호환성을 확인하지 못했습니다. DB를 점검하고 카카오 로그인 호환 패치로 전진 복구하세요.\n' "$id" >&2
   return 1
 }
 activate() {
@@ -68,7 +127,7 @@ activate() {
   # Do not echo the full production app log or resolved Compose config.
   grep -Eq 'Started StartupSimApplication in ' <<< "$logs" || { echo 'Spring Boot startup log was not found.' >&2; return 1; }
   echo 'Spring Boot startup log confirmed.'
-  probe /api/health/db && probe /
+  verify_site "$id" "$dir"
 }
 write_state() {
   state_tmp=$(mktemp -- "$root/.current.XXXXXXXX") || return 1
@@ -79,8 +138,8 @@ finish() {
   trap - EXIT HUP INT TERM
   set +e
   if (( rc != 0 && recover )); then
-    echo 'WARNING: Reverting app, frontend and deployment config only. Flyway changes and DB data are NOT reverted.' >&2
-    if activate "$active"; then
+    echo '경고: 자동 복구는 호환성을 확인한 뒤 앱·프런트·배포 설정만 되돌립니다. Flyway 변경과 DB 데이터는 되돌리지 않습니다.' >&2
+    if rollback_allowed "$active" && activate "$active"; then
       echo "Rollback verified: $active. Original operation still failed." >&2
       if [[ -n "$installed" ]]; then rm -rf -- "$releases/$installed"; fi
     else
@@ -125,6 +184,8 @@ if [[ "$mode" == deploy || "$mode" == stage ]]; then
   staging=$(mktemp -d -- "$releases/.incoming.XXXXXXXX")
   tar -xzf "$archive" --no-same-owner -C "$staging"
   release_ok "$staging" || fail 'Release bundle is incomplete.'
+  marker="$staging/frontend/dist/release-id.txt"
+  [[ -f "$marker" && ! -L "$marker" ]] && cmp -s -- "$marker" <(printf '%s' "$requested") || fail '릴리스 번들의 프런트 식별자가 요청한 커밋과 일치하지 않습니다.'
   [[ -s "$staging/backup_server.sh" ]] || fail 'Backup script missing from bundle.'
   compose_at "$staging" config --quiet
 fi
@@ -195,20 +256,23 @@ if [[ -z "$active" ]]; then
   legacy_source=$root
   if ! release_ok "$legacy_source"; then legacy_source=$bootstrap; fi
   release_ok "$legacy_source" || fail 'Legacy artifacts are incomplete. Start and verify the existing site before switching to managed releases.'
-  probe /api/health/db
-  probe /
+  verify_site legacy "$legacy_source" || fail '기존 사이트가 이 서버의 Caddy 확인을 통과하지 못했습니다.'
   if [[ -e "$releases/legacy" || -L "$releases/legacy" ]]; then
     release_ok "$releases/legacy" || fail 'Orphan legacy snapshot is invalid; inspect before retrying.'
     for path in app.jar docker-compose.serve.yml Caddyfile; do
       cmp -s -- "$legacy_source/$path" "$releases/legacy/$path" || fail 'Orphan legacy snapshot differs from the live files; inspect before retrying.'
     done
     diff -qr -- "$legacy_source/frontend/dist" "$releases/legacy/frontend/dist" > /dev/null || fail 'Orphan legacy frontend differs from the live files; inspect before retrying.'
+    if [[ -e "$legacy_source/release-features" || -e "$releases/legacy/release-features" ]]; then
+      cmp -s -- "$legacy_source/release-features" "$releases/legacy/release-features" || fail '남은 레거시 사본의 기능 표식이 기존 배포와 다릅니다.'
+    fi
     echo 'Reusing the verified matching legacy snapshot from the previous attempt.'
   else
     legacy_tmp="$staging/.legacy"
     mkdir -p -- "$legacy_tmp/frontend"
     cp -aL -- "$legacy_source/app.jar" "$legacy_source/docker-compose.serve.yml" "$legacy_source/Caddyfile" "$legacy_tmp/"
     cp -aL -- "$legacy_source/frontend/dist" "$legacy_tmp/frontend/"
+    if [[ -f "$legacy_source/release-features" ]]; then cp -aL -- "$legacy_source/release-features" "$legacy_tmp/"; fi
     compose_at "$legacy_tmp" config --quiet
     mv -T -- "$legacy_tmp" "$releases/legacy"
   fi
@@ -222,6 +286,7 @@ if [[ "$mode" == rollback ]]; then
   [[ -n "$target" ]] || fail 'No previous release. Supply a retained release ID.'
   release_ok "$releases/$target" || fail "Release is not retained or is incomplete: $target."
   compose_at "$releases/$target" config --quiet
+  rollback_allowed "$target" || exit 1
   echo 'WARNING: Manual rollback changes app, frontend and deployment config only. DB schema and data are NOT reverted.' >&2
 else
   target=$requested
