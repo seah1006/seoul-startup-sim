@@ -3,7 +3,17 @@ set -Eeuo pipefail
 umask 077
 export TZ=Asia/Seoul LC_ALL=C
 
-backup_dir="$HOME/sss/backups"
+kind=daily
+backup_root="$HOME/sss"
+if (( $# != 0 )); then
+  if [[ $# != 2 || "$1" != --deploy || ! "$2" =~ ^[a-f0-9]{40}$ ]]; then
+    echo 'Usage: backup_server.sh [--deploy COMMIT_SHA]' >&2
+    exit 2
+  fi
+  kind=deploy
+  backup_root=${SSS_DEPLOY_ROOT:-"$HOME/sss"}
+fi
+backup_dir="$backup_root/backups"
 mkdir -p -m 700 -- "$backup_dir"
 exec 9> "$backup_dir/.backup.lock"
 flock -n 9 || { echo 'Another SSS backup is running.' >&2; exit 1; }
@@ -63,11 +73,20 @@ dump_db() {
   fi
 }
 
-archive="$backup_dir/sss-$(date +%Y%m%d).dump"
+archive_dir=$backup_dir
+retention=7
+if [[ "$kind" == deploy ]]; then
+  archive_dir="$backup_dir/deploy"
+  retention=3
+  mkdir -p -m 700 -- "$archive_dir"
+  archive="$archive_dir/sss-deploy-$(date '+%Y%m%dT%H%M%S%N')-$2.dump"
+else
+  archive="$archive_dir/sss-$(date +%Y%m%d).dump"
+fi
 if [[ -f "$archive" && ! -L "$archive" && -s "$archive" ]]; then
   log "Already backed up: ${archive##*/}"
 else
-  partial=$(mktemp -- "$backup_dir/.dump.XXXXXXXX")
+  partial=$(mktemp -- "$archive_dir/.dump.XXXXXXXX")
   log "Starting: ${archive##*/} (mode=$mode)"
   dump_db > "$partial"
   [[ -s "$partial" ]]
@@ -76,14 +95,19 @@ else
   log "Completed: ${archive##*/} ($(wc -c < "$archive") bytes)"
 fi
 
-# Glob order is oldest first under LC_ALL=C. Only completed date-named files count.
+# Glob order is oldest first under LC_ALL=C; deployment and daily retention are independent.
 shopt -s nullglob
 backups=()
-for file in "$backup_dir"/sss-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump; do
-  [[ -f "$file" && ! -L "$file" && -s "$file" ]] || continue
+if [[ "$kind" == deploy ]]; then
+  pattern='^sss-deploy-[0-9]{8}T[0-9]{15}-[a-f0-9]{40}\.dump$'
+else
+  pattern='^sss-[0-9]{8}\.dump$'
+fi
+for file in "$archive_dir"/sss-*.dump; do
+  [[ ${file##*/} =~ $pattern && -f "$file" && ! -L "$file" && -s "$file" ]] || continue
   backups+=("$file")
 done
-for ((i = 0; i < ${#backups[@]} - 7; i++)); do
+for ((i = 0; i < ${#backups[@]} - retention; i++)); do
   rm -- "${backups[i]}"
   log "Removed old backup: ${backups[i]##*/}"
 done

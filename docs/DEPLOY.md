@@ -1,28 +1,63 @@
 # 공개 배포 (Oracle E2.1.Micro 1GB)
 
-서버에서는 빌드하지 않는다. PC Java 25/Node에서 jar/dist를 만들어 전송한다. 실제 Oracle 생성·접속은 별도 작업이다.
+서버에서는 빌드하지 않는다. 집 PC의 PowerShell 7, Java 25, Node로 jar/dist를 만들어 SSH/SCP로 전송한다. GitHub에는 서버 SSH 키를 맡기지 않는다.
 
 ## 최초 설치
 1. Ubuntu 24.04 Minimal, AMD E2.1.Micro, 공개 IPv4/SSH 키. OCI 보안 목록 TCP 80/443 허용.
 2. `deploy/server_setup.sh` 전송 후 `bash server_setup.sh`. 서울 시간대/2GB swap/Docker/iptables를 설치한다. 재접속한다.
 3. 서버 `~/sss`를 만들고 `deploy/.env.serve.example`을 `.env`로 복사해 강한 DB/관리자 비밀번호, `SITE_ADDRESS=sss-<IP 대시>.sslip.io`를 채운다. `chmod 600 .env`. `.env`는 전송/커밋하지 않는다.
 4. PC `frontend/.env.local`에 카카오 JS 키 설정. 카카오 플랫폼에 HTTPS 공개 도메인 등록. 키는 빌드 시 브라우저 번들에 포함되는 공개 JS 키만 사용한다.
-5. `pwsh deploy/deploy_server.ps1 -Server ubuntu@<IP> -Key <SSH키> -StageOnly`: PC bootJar/npm ci/build, 서버 DB만 기동.
-6. `pwsh deploy/load_data.ps1 -Server ubuntu@<IP> -Key <SSH키>`: 메인 DB 읽기 pg_dump, 서버 복원, 앱/프록시 시작. **복원 전 앱을 시작하지 않는다.** Flyway 이력도 함께 복원한 뒤 앱이 필요한 새 마이그레이션만 적용한다.
+5. `pwsh deploy/deploy_server.ps1 -Server ubuntu@<IP> -Key <SSH키> -StageOnly`: PC에서 사전 검사와 빌드를 하고, 빈 서버의 `~/sss/.bootstrap/`에 초기 파일을 한 번에 놓아 DB만 기동한다. Ubuntu에 `python3`가 필요하다. 기존 배포 파일·`sss` 컨테이너 또는 Compose가 해석한 DB 볼륨(기본 `sss_db_data`)이 있으면 파일 이동 전에 중단한다. DB 시작 중 실패한 첫 설치는 **같은 SHA**로 다시 실행한다. 이 경우 기존 `.bootstrap`과 해당 시도가 붙인 표식이 일치하는 DB 볼륨만 재사용하며, DB 볼륨을 삭제하지 않는다.
+6. `pwsh deploy/load_data.ps1 -Server ubuntu@<IP> -Key <SSH키>`: PC 원본 DB를 읽기 덤프하고, 서버의 기존 DB 컨테이너에만 복원한 뒤 앱/프록시를 시작한다. **복원 전에 앱을 시작하지 않는다.** Flyway 이력도 함께 복원한 뒤 앱이 필요한 마이그레이션을 적용한다. 기본 복원은 시스템과 PostGIS 등 확장 소유 객체를 제외한 테이블에 행이 하나라도 있으면 거부한다. 따라서 회원이 없어도 운영 데이터·참조 데이터·Flyway 이력이 있으면 빈 DB 취급하지 않는다.
 7. 공개 HTTPS, `/api/health/db`, 지도/리포트/게임/게시판/관리자 로그인 확인. Caddy 자동 인증서에 TCP 80/443 및 정상 DNS가 필요하다.
 
 ## 코드 변경
-같은 deploy_server.ps1을 StageOnly 없이 실행. 서버 .env/DB 볼륨 유지, app/caddy 강제 재생성. 실패하면 기존 jar/dist 버전을 다시 배포한다. 자동 롤백 없음.
+```powershell
+# 일반 배포: main 갱신 및 GitHub Actions CI 성공 후, 저장소 루트에서
+pwsh -NoProfile -File .\deploy\deploy_server.ps1 -Server $server -Key $key -DryRun -Smoke
+pwsh -NoProfile -File .\deploy\deploy_server.ps1 -Server $server -Key $key -Smoke
+```
+
+1. 깨끗한 작업트리인지 확인하고 `origin/main`을 갱신한다. `HEAD`가 `origin/main`과 일치하며 해당 SHA에 대한 최신 `main` push의 `CI`(`.github/workflows/ci.yml`)가 `completed/success`인지 GitHub 공개 API에서 확인한다. PR·작업 브랜치의 성공은 대신 쓸 수 없다. 토큰은 쓰지 않는다. 네트워크 오류·API 한도·CI 없음/실패/진행 중이면 중단한다. `-Force`는 이 사전 검사만 경고와 함께 우회한다. 백업·헬스 확인·롤백은 우회하지 못한다. 작업트리가 더러우면 SHA가 실제 배포 내용과 다를 수 있으므로 그대로 우회하는 것은 권장하지 않는다.
+2. PC에서 `bootJar`, `npm ci`, `VITE_USE_MOCK=false npm run build`를 실행한다. 앱·프런트·Compose·Caddy 설정·백업 스크립트를 임시 묶음으로 올린다. 서버 `.env`는 읽기만 하며 묶음에 포함하거나 덮어쓰지 않는다. 비대화형 SSH에 사용할 키 또는 에이전트와 사전 확인된 호스트 키가 필요하다.
+3. 첫 일반 배포면 기존 공개 홈/DB 헬스가 200인지 보고, `~/sss`(새 설치는 `.bootstrap/`)의 기존 jar/dist/Compose/Caddyfile을 `releases/legacy`로 복사한다. 원래 파일과 DB는 그대로 둔다. 기존 사이트가 죽어 있거나 파일이 없으면 기존 상태를 먼저 확인·복구한다. 첫 전환 전 `docker compose up --help`에 `--wait`/`--wait-timeout`이 있는지 확인하고, 디스크에 기존 파일 복사, 신규 릴리스, 새 DB 덤프 공간이 모두 있는지 확인한다.
+4. 번들 속 `backup_server.sh --deploy <전체 SHA>`로 배포 직전 `pg_dump -Fc`를 생성한다. 실패하면 기존 서비스는 재기동하지 않는다. 배포 백업은 `~/sss/backups/deploy/sss-deploy-<KST 시각>-<SHA>.dump`, 최근 완료 **3개(임의 지정)**다. 일일 크론 백업·PC의 일일 백업 내려받기와 별개이며 같은 백업 잠금을 사용한다. 크론 백업 시간과 겹치면 완료를 기다린 뒤 재시도한다. 상세 백업 오류는 `~/sss/backups/backup.log`를 확인한다.
+5. `~/sss/releases/<전체 SHA>/`에서 앱과 Caddy만 재생성한다. Compose 프로젝트 `sss`, 기존 DB 컨테이너·볼륨·네트워크는 그대로다. 서비스 재생성 중에는 잠깐 오류가 날 수 있다. Spring Boot 기동 완료 로그, 공개 `/api/health/db`와 `/`의 정확한 HTTP 200을 확인한다. `-BaseUrl`을 생략하면 기존 공개 HTTPS 주소를 사용한다. 별도 서버를 사용하는 경우 올바른 공개 주소를 명시한다.
+6. 성공하면 `~/sss/current`에 현재, 직전 릴리스 ID를 순서대로 원자적으로 기록한다. 이 파일은 심볼릭 링크가 아니라 운영 기록이다. Compose는 선택한 절대 릴리스 경로와 루트 `.env`를 사용한다. 릴리스는 최근 **3개(임의 지정)** 이내로 정리하되 현재·직전은 우선 보존한다. 첫 레거시 사본도 개수에 포함한다. 루트에 남은 레거시 파일은 이후 배포에 사용되지 않는다.
+7. `-Smoke`는 검증 완료 후 PC에서 `BASE_URL`을 지정해 `npm run e2e:smoke`만 실행한다(읽기 전용). 사전에 `frontend`에서 `npx playwright install chromium`이 필요하다. 이 선택 검사가 실패하면 배포가 유지되고 명령은 실패로 종료한다. Playwright나 지도 설정도 원인일 수 있으므로 아래 절차로 필요할 때만 롤백한다.
+
+`-DryRun`은 로컬 커밋·작업트리만 읽고, 네트워크 호출/빌드/SSH/SCP와 예정된 원격 셸을 출력한다. 성공한 CI나 실제 서버 동작을 보증하지 않는다. 공통 운영값은 SSH 연결/CI 요청 대기 **15초**, Compose 기동 대기 앱 **300초**·Caddy **60초**·초기 DB **120초**, HTTP 경로별 **최대 12회**(회당 **5초**, 재시도 간 **5초**), 앱 로그 최근 **300줄**로 모두 임의 지정이다.
+
+### 자동·수동 롤백
+
+- 기동 또는 필수 확인이 실패하면 이전 릴리스의 앱·프런트·Compose·Caddy 설정으로 자동 복구하고 같은 확인을 수행한다. 복구가 성공해도 원래 명령은 실패로 끝난다. 자동 복구까지 실패하면 두 릴리스를 보존하고 경고한다. 이때 `current`는 마지막으로 검증된 기록이지 현재 실제 컨테이너를 보증하지 않는다. 서버 SSH 단절로 원격 상태를 받지 못했거나 호스트가 중단됐다면 다시 배포하기 전에 `current`, `sss` 컨테이너와 공개 헬스를 확인한다. 원격 스크립트가 시작되지 않았거나 강제 종료된 경우 `/tmp/sss-deploy-*.tgz`가 남을 수 있다. 다음 실행은 배포 잠금 아래에서 중단된 `.incoming.*`·임시 기록을 정리하고, `current` 없이 남은 `legacy`는 기존 jar/dist/설정과 일치할 때만 다시 사용한다.
+- 수동 롤백도 앱과 Caddy만 재생성하고 같은 확인을 수행한다. 인수 없이 실행하면 마지막 활성화 직전 릴리스, `-Commit`으로 전체 SHA 또는 최초 스냅샷 `legacy`를 지정하면 해당 보존본으로 이동한다. 수동 롤백 후에는 방금 떠난 릴리스가 새 직전이다. 보존된 동일 SHA를 다시 활성화하려면 배포가 아니라 수동 롤백의 `-Commit`을 사용한다.
+- **DB의 Flyway 이력, 스키마, 데이터는 자동·수동 롤백 모두 되돌리지 않는다.** 새 마이그레이션 때문에 이전 앱 기동이 불가능할 수 있다. DB 복구는 백업과 이후 변경분 손실을 검토한 뒤 별도 운영 결정으로 한다. `load_data.ps1`은 최초 데이터 설치 전용이며 운영 롤백에 쓰면 안 된다.
+
+```powershell
+pwsh -NoProfile -File .\deploy\rollback_server.ps1 -Server $server -Key $key -DryRun
+pwsh -NoProfile -File .\deploy\rollback_server.ps1 -Server $server -Key $key
+# 필요할 때만: 위 명령에 -Commit <보존본의 40자리 SHA 또는 legacy> 추가
+```
+
+### 롤백 후 기능 호환 확인
+
+- `/api/health/db` 200과 Flyway 기동 로그는 앱이 DB에 연결됨을 보여줄 뿐, 기능 호환을 보장하지 않는다.
+- V18 적용 후 카카오만으로 가입·전환한 계정에는 이전 앱이 쓸 수 있는 비밀번호가 없다. 카카오 로그인 지원 이전 앱으로 돌아가면 이 계정은 로그인할 수 없다. 비밀번호 계정 로그인과 별개로 카카오 로그인·기존 회원 연동·게스트 전환을 각각 확인한다.
+- 홈·지도·랭킹·커뮤니티 목록을 읽기 스모크로 확인하고, 테스트 계정으로 기존 게임/게시글 조회, 가입·동의, 관리자 접속과 적용된 보안 헤더·공개 `/actuator` 차단도 확인한다. 지원이 빠진 기능이나 보안 설정이 있으면 오래 유지하지 말고 호환 패치로 전진 복구한다. 운영 DB를 되돌리거나 계정에 임의 비밀번호를 부여하지 않는다.
 
 ## 분기 데이터 갱신
-PC에서 수집/검증 후 load_data.ps1 실행. 공개 서버 수집 스케줄은 꺼져 있다. 복원은 서버 전체 데이터를 교체하므로 게임/회원/게시글도 PC 상태로 바뀐다. 운영 사용자 데이터가 생긴 뒤에는 전체 덤프 복원을 사용하지 말고 서버 DB 백업 후 관리자 백필을 사용한다. 백필은 별도 외부 키와 충분한 메모리가 필요하므로 1GB에서 대규모 수집은 권장하지 않는다.
+
+1. PC에서 분기 자료를 수집·검증한다. 공개 서버 수집 스케줄은 꺼져 있다.
+2. 운영 DB를 백업하고 필요한 분기에 대해 관리자 백필로 참조 데이터를 갱신한다. 적용 전후 대상 분기, 행 수, 기존 사용자와 게임 기록 보존 여부를 확인한다. 백필에는 별도 외부 키와 충분한 메모리가 필요하므로 1GB 운영 서버의 대규모 수집은 피한다.
+3. `load_data.ps1`을 분기 갱신에 사용하지 않는다. `~/sss/current`가 있는 관리형 서버에서는 `-ConfirmOverwrite`를 붙여도 중단한다. 승인된 **비관리형** 유지보수 대상에 데이터가 이미 있으면 `-ConfirmOverwrite`를 명시해야 한다. 앱/프록시를 중지해 재확인하고 `~/sss/backups/restore/`에 새 DB 덤프가 성공한 경우에만 단일 트랜잭션으로 `pg_restore --clean`을 수행한다. 서비스 중지 동안 수동 DB 쓰기도 금지한다. 복원 실패 시 DB와 백업을 확인하기 전 앱을 시작하지 않는다. 복원용 백업은 자동 삭제하지 않으므로 암호화·접근권한·보관을 관리한다.
 
 ## 메모리/보안
 - 제한 DB 300MiB + 앱 520MiB + Caddy 80MiB = **900MiB**. 호스트/커널 여유와 2GB swap 필요. PC의 제한 실험은 Oracle 1/8 OCPU 성능을 재현하지 못한다.
 - JVM heap 256MiB/metaspace 128MiB/SerialGC/stack 512KiB/tier1. Postgres shared_buffers 64MB/work_mem 4MB/20연결, Hikari 5연결.
 - app/db는 호스트 포트 미노출. DB 내부 네트워크와 Caddy-app edge 네트워크를 분리. Caddy가 X-Forwarded-For를 실제 접속 IP로 덮어쓴다. trust-proxy=true는 이 격리 구조 전용이며 앱 포트를 외부에 열면 안 된다. 같은 Docker 네트워크에 신뢰하지 않는 컨테이너를 붙이지 않는다.
 - iptables 허용은 Oracle 기본 REJECT **앞**에 삽입하고 netfilter-persistent로 저장. IPv4 공개 주소 기준이다.
-- 초기 덤프에는 계정/게임 등 개인정보가 포함될 수 있다. SSH로만 전송하고 임시 덤프 삭제. 실패 시 서버 `/tmp/sss-data.dump`와 DB 컨테이너 `/tmp/sss-data.dump` 잔여물도 지운다.
+- 초기 덤프에는 계정/게임 등 개인정보가 포함될 수 있다. SSH로 서버의 접근 제한 폴더에 전송하고 임시 덤프는 처리 후 삭제한다. 강제 종료·연결 단절이면 해당 실행 ID의 서버 `.restore-upload-*`와 로컬 임시 덤프만 확인한다.
 - HTTPS `/admin/login` 사용. 외부 API 키 없이 기동 가능. 운영 로그 INFO, 비밀값 출력 금지.
 
 ## DB 백업과 복원 리허설
@@ -32,7 +67,7 @@ PC에서 수집/검증 후 load_data.ps1 실행. 공개 서버 수집 스케줄�
 
 ### 서버 설치 (평소 배포에 쓰는 사용자로 실행)
 
-Windows에서 저장소 루트 기준으로 실행한다. `$server`와 `$key`에는 기존 배포에 쓰는 접속 주소와 SSH 개인 키 **파일 경로**를 넣는다. `deploy_server.ps1` 배포 묶음에는 백업 스크립트가 포함되지 않아 처음 설치하거나 스크립트를 바꿀 때 아래처럼 별도로 전송한다.
+Windows에서 저장소 루트 기준으로 실행한다. `$server`와 `$key`에는 기존 배포에 쓰는 접속 주소와 SSH 개인 키 **파일 경로**를 넣는다. `deploy_server.ps1` 배포 묶음 속 백업 스크립트는 배포 직전 백업에만 사용하며 루트의 크론 백업 스크립트를 덮어쓰지 않는다. 일일 크론을 처음 설치하거나 그 스크립트를 갱신할 때는 아래처럼 별도로 전송한다.
 
 ```powershell
 scp -i $key deploy/backup_server.sh deploy/install_backup_cron.sh "${server}:sss/"
