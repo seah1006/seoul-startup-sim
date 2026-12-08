@@ -79,13 +79,14 @@ $options = Get-SSHOptions $Key -DryRun:$DryRun
 if ($DryRun) {
     Write-Host '[DryRun] backend: .\gradlew.bat --no-daemon bootJar --offline'
     Write-Host '[DryRun] frontend: npm ci; VITE_USE_MOCK=false npm run build'
-    Write-Host "[DryRun] tar -czf '$bundle' -C '$work' app.jar frontend/dist docker-compose.serve.yml Caddyfile backup_server.sh"
+    Write-Host '[DryRun] 번들에 프런트 릴리스 SHA를 기록하고, 커밋에 카카오 V18이 있으면 기능 표식을 추가합니다.'
+    Write-Host "[DryRun] tar -czf '$bundle' -C '$work' app.jar frontend/dist docker-compose.serve.yml Caddyfile backup_server.sh [release-features]"
     Invoke-ReleaseUpload $options $Server $bundle $remoteBundle -DryRun
     Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle -DryRun
     if ($StageOnly) {
         Write-Host '[DryRun] Remote: only DB starts on a fresh server.'
     } else {
-        Write-Host "[DryRun] Remote: snapshot legacy if needed; bash backup_server.sh --deploy $commit; recreate app/Caddy only; verify startup log, $BaseUrl/api/health/db and $BaseUrl/; restore previous app/Caddy on failure."
+        Write-Host "[DryRun] 원격: 필요시 legacy 보관 및 배포 백업 후 app/Caddy만 재생성합니다. 원격 루프백 Caddy($BaseUrl)의 DB 헬스, 홈, 프런트 릴리스 SHA와 앱 기동 로그를 확인합니다. 실패하면 DB 호환성을 확인한 뒤에만 이전 릴리스를 복구합니다."
     }
     if ($Smoke) { Write-Host "[DryRun] frontend: BASE_URL=$BaseUrl npm run e2e:smoke" }
     return
@@ -114,7 +115,17 @@ try {
     foreach ($file in @('docker-compose.serve.yml', 'Caddyfile', 'backup_server.sh')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $work
     }
-    Invoke-Checked tar @('-czf', $bundle, '-C', $work, 'app.jar', 'frontend/dist', 'docker-compose.serve.yml', 'Caddyfile', 'backup_server.sh')
+    # Caddy의 /srv로 마운트되는 복사본에만 SHA를 쓴다. 파일명은 임의 지정.
+    Set-Content -LiteralPath (Join-Path $work 'frontend/dist/release-id.txt') -Value $commit -Encoding ascii -NoNewline
+    $bundleFiles = @('app.jar', 'frontend/dist', 'docker-compose.serve.yml', 'Caddyfile', 'backup_server.sh')
+    # 기능 표식 파일명과 값은 임의 지정. 빌드 후 작업트리가 아니라 해당 커밋의 V18을 확인한다.
+    $migration = git -C $root ls-tree --name-only $commit -- 'backend/src/main/resources/db/migration/V18__kakao_login_consent.sql'
+    if ($LASTEXITCODE -ne 0) { throw '커밋의 카카오 로그인 마이그레이션을 확인하지 못했습니다. 업로드하지 않습니다.' }
+    if ($migration) {
+        Set-Content -LiteralPath (Join-Path $work 'release-features') -Value "kakao-login`n" -Encoding ascii -NoNewline
+        $bundleFiles += 'release-features'
+    }
+    Invoke-Checked tar (@('-czf', $bundle, '-C', $work) + $bundleFiles)
     Invoke-ReleaseUpload $options $Server $bundle $remoteBundle
     Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle
 } finally {
