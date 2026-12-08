@@ -46,7 +46,7 @@ class AuthIntegrationTest {
     @Test
     void conversionAndLogout() {
         var guest = guests.create();
-        var member = service.signup(id(), password(), id(), service.authenticate(guest.guestToken()));
+        var member = service.signup(id(), password(), id(), service.authenticate(guest.guestToken()), true);
         assertEquals(guest.userId(), member.user().userId());
         assertThrows(AuthException.class, () -> service.authenticate(guest.guestToken()));
         assertEquals(member.user().userId(), guests.resolve(member.token()));
@@ -59,21 +59,21 @@ class AuthIntegrationTest {
         String login = id();
         String first = password();
         String second = password();
-        var signup = service.signup(login, first, id(), null);
+        var signup = service.signup(login, first, id(), null, true);
         var loginResult = service.login(login, first);
         service.changePassword(service.authenticate(signup.token()), first, second);
         assertThrows(AuthException.class, () -> service.authenticate(loginResult.token()));
         var current = service.authenticate(signup.token());
-        service.delete(current, second);
+        service.delete(current, second, null);
         assertEquals(401, assertThrows(AuthException.class, () -> service.login(login, second)).status);
         assertEquals("LOGIN_ID_TAKEN", assertThrows(AuthException.class,
-                () -> service.signup(login, second, id(), null)).code);
+                () -> service.signup(login, second, id(), null, true)).code);
     }
 
     @Test
     void locksAtFifthFailure() {
         String login = id();
-        service.signup(login, password(), id(), null);
+        service.signup(login, password(), id(), null, true);
         for (int index = 0; index < 4; index++) {
             assertEquals(401, assertThrows(AuthException.class, () -> service.login(login, password())).status);
         }

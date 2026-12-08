@@ -13,6 +13,9 @@ spring:
       hibernate.jdbc.batch_size: 1000
       hibernate.order_inserts: true
 app:
+  legal:
+    contact-name: ${LEGAL_CONTACT_NAME:}
+    contact-email: ${LEGAL_CONTACT_EMAIL:}
   board:
     rate-limit:
       posts: 3
@@ -20,7 +23,7 @@ app:
       reports: 5
   security:
     ip-rate-limit:
-      paths: /api/guest,/api/auth/signup,/api/auth/login
+      paths: /api/guest,/api/auth/signup,/api/auth/login,/api/auth/kakao/authorize,/api/auth/kakao/callback
       max-requests: 20
       window-seconds: 600
   external:

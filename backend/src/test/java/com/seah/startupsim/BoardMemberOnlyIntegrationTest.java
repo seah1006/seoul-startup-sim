@@ -113,12 +113,12 @@ class BoardMemberOnlyIntegrationTest {
 
     @Test
     void withdrawnMemberShowsAsWithdrawnOwnerOnPostsAndComments() throws Exception {
-        var signup = auth.signup("withdraw_user", "password1", "곧탈퇴", null);
+        var signup = auth.signup("withdraw_user", "password1", "곧탈퇴", null, true);
         var user = auth.authenticate(signup.token());
         long id = article(user.userId());
         mvc.perform(withBody(post("/api/board/posts/{id}/comments", id), COMMENT_BODY).header(TOKEN, signup.token()))
                 .andExpect(status().isCreated());
-        auth.delete(user, "password1");
+        auth.delete(user, "password1", null);
         mvc.perform(get("/api/board/posts")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].authorNickname").value(WITHDRAWN));
         mvc.perform(get("/api/board/posts/{id}", id)).andExpect(status().isOk())
