@@ -92,6 +92,7 @@
   - 이번 turn의 decision이 없으면 400
   - version 불일치 → 409 `GAME_VERSION_CONFLICT`
   - 같은 Idempotency-Key 재요청 → 처음 결과를 그대로 다시 반환(200), 두 번 진행되지 않음
+  - 재전송 보장 기간(v1.7, TASK-015): `advance`·`turning-point/choice`·`sell`의 멱등 키는 게임이 진행 중인 동안 모두 보존하고, 게임 종료 후에는 종료 시각부터 7일(임의 지정)까지 최초 응답을 재전송한다. 그 뒤 같은 키를 다시 보내면 최초 응답을 보장하지 않는다(종료된 게임이므로 상태는 바뀌지 않는다). 같은 조건 도전·주간 도전의 키는 이 정리 대상이 아니다.
   - → `200 { "result": QuarterResult, "game": GameState }`
 
 ### 조회
@@ -443,7 +444,7 @@ POST /admin/board/comments/{commentId}/delete       댓글 논리 삭제
 - `GameState.challenge` 및 엔딩 요약 `challenge`: 일반 게임은 null, 도전 게임은 `{ sourceGameId, nickname, ownerName, shopName, survivedQuarters, totalProfit, endingType, missionAchieved, bestQuarterProfit, shopCount }`. 원본 닉네임의 탈퇴 표기는 기존 공개 기록 정책을 따른다.
 - 엔딩 요약 `challengeComparison`: 일반 게임은 null, 도전 게임은 `{ survivedQuarters, totalProfit, result }`(내 기록, `result`: `WIN | LOSS | TIE`). 원본과 생존 분기, 누적 순이익, 최고 분기 순이익, 매장 수 순으로 내림차순 비교한다. 랭킹 정렬·집계는 바꾸지 않는다.
 - 랭킹 `entries[]` 및 엔딩 요약의 필수 불리언 `challengeable`은 이 기록에 도전할 수 있을 때만 true다(공개 도전 소개의 `replayable`과 같은 판정). 랭킹·엔딩·공유는 false일 때 도전 링크를 표시하지 않는다.
-- 사건 선택 응답 `missionEvent`: 최초 목표 달성일 때 `QuarterResult.missionEvent`와 같은 `{ code, title, text }`, 아니면 null. 같은 멱등 키는 최초 응답을 재전송한다.
+- 사건 선택 응답 `missionEvent`: 최초 목표 달성일 때 `QuarterResult.missionEvent`와 같은 `{ code, title, text }`, 아니면 null. 같은 멱등 키는 최초 응답을 재전송한다(보장 기간은 2절 `advance`의 재전송 보장 기간과 같다, v1.7).
 ## 8. v1.5 추가 (주간 도전과 랭킹 행 링크, TASK-013)
 
 - `GET /api/weekly` (공개) → `{ weekStart, weekEnd, areaName, serviceName, startQuarter, mission, background, stats, focusStats, recordCount, leader }`. `weekStart`와 `weekEnd`는 KST 월요일·일요일 날짜이며 `recordCount`는 완료 기록 수, `leader`는 순위 행 또는 null이다. 사용할 활성 매출 자료가 없으면 503 `WEEKLY_UNAVAILABLE`.
