@@ -14,7 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 final class KakaoReauthVerifier {
     private static final Logger LOG = LoggerFactory.getLogger(KakaoReauthVerifier.class);
     private static final String ISSUER = "https://kauth.kakao.com";
-    private static final long CLOCK_SKEW_SECONDS = 30; // 초 단위 허용 오차, 임의 지정
+    private static final long FUTURE_SKEW_SECONDS = 30; // 초 단위 허용 오차, 임의 지정
     private final ObjectMapper json;
     private final String key;
 
@@ -48,8 +48,8 @@ final class KakaoReauthVerifier {
                     && textEquals(claims.path("nonce"), nonce)
                     && textEquals(claims.path("sub"), exchange.memberId())
                     && epochSeconds(authTime)
-                    && authTime.asLong() >= issuedAt.getEpochSecond() - CLOCK_SKEW_SECONDS
-                    && authTime.asLong() <= now.getEpochSecond() + CLOCK_SKEW_SECONDS;
+                    && authTime.asLong() >= issuedAt.getEpochSecond()
+                    && authTime.asLong() <= now.getEpochSecond() + FUTURE_SKEW_SECONDS;
         } catch (RuntimeException malformed) {
             // 파싱 예외는 토큰 원문을 포함할 수 있으므로 전달하거나 기록하지 않는다.
             return false;

@@ -25,6 +25,22 @@ else
 fi
 # 루프백 주소는 임의 지정. URL의 Host와 TLS SNI는 유지하고 이 서버의 Caddy에 연결한다.
 probe_curl=(curl -q --silent --show-error --noproxy '*' --resolve "$probe_host:$probe_port:127.0.0.1" --max-time 5)
+extra_urls=("${@:6}")
+extra_resolves=()
+extra_was_healthy=()
+# SSH 셸과 curl에서 안전한 호스트·포트·경로만 허용한다. URL 쿼리와 인증 정보는 받지 않는다.
+extra_pattern='^(https?)://([A-Za-z0-9][A-Za-z0-9.-]*)(:([0-9]{1,5}))?(/[A-Za-z0-9._~/%+-]*)?$'
+for url in "${extra_urls[@]}"; do
+  [[ "$url" =~ $extra_pattern ]] || fail '추가 헬스 확인 URL 형식이 올바르지 않습니다.'
+  scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]}
+  if [[ -z "$port" ]]; then
+    if [[ "$scheme" == https ]]; then port=443; else port=80; fi
+  else
+    port=$((10#$port))
+    (( port >= 1 && port <= 65535 )) || fail '추가 헬스 확인 URL 포트는 1~65535여야 합니다.'
+  fi
+  extra_resolves+=("$host:$port:127.0.0.1")
+done
 case "$mode" in
   deploy|stage)
     [[ "$requested" =~ $sha_pattern && "$archive" =~ ^/tmp/sss-deploy-[a-f0-9]{32}\.tgz$ ]] || fail 'Invalid release or upload path.'
@@ -45,6 +61,10 @@ previous=''
 installed=''
 recover=0
 state_tmp=''
+target=''
+running_release=''
+paused_app=''
+paused_release=''
 
 compose_at() {
   local dir=$1
@@ -92,6 +112,36 @@ verify_site() {
   [[ "$expected" =~ $sha_pattern ]] && cmp -s -- "$marker" <(printf '%s' "$expected") || return 1
   probe /release-id.txt "$expected"
 }
+extra_status() {
+  curl -q --silent --noproxy '*' --resolve "${extra_resolves[$1]}" --max-time 5 \
+    --output /dev/null --write-out '%{http_code}' "${extra_urls[$1]}" || return 1
+}
+record_extra_probes() {
+  local i status
+  for i in "${!extra_urls[@]}"; do
+    if status=$(extra_status "$i") && [[ "$status" == 200 ]]; then
+      extra_was_healthy[$i]=1
+      printf '전환 전 공유 프록시 HTTP 200: %s\n' "${extra_urls[$i]}"
+    else
+      extra_was_healthy[$i]=0
+      printf '경고: 전환 전부터 공유 프록시 응답이 HTTP 200이 아닙니다: %s (%s)\n' "${extra_urls[$i]}" "${status:-확인 실패}" >&2
+    fi
+  done
+}
+verify_extra_probes() {
+  local i status failed=0
+  for i in "${!extra_urls[@]}"; do
+    if status=$(extra_status "$i") && [[ "$status" == 200 ]]; then
+      printf '전환 후 공유 프록시 HTTP 200: %s\n' "${extra_urls[$i]}"
+    elif [[ "${extra_was_healthy[$i]}" == 1 ]]; then
+      printf '공유 프록시 검증 실패: %s (%s, 전환 전 HTTP 200)\n' "${extra_urls[$i]}" "${status:-확인 실패}" >&2
+      failed=1
+    else
+      printf '경고: 전환 전후 모두 공유 프록시 응답이 HTTP 200이 아닙니다: %s (%s)\n' "${extra_urls[$i]}" "${status:-확인 실패}" >&2
+    fi
+  done
+  return "$failed"
+}
 rollback_count() {
   # 비밀번호 등은 컨테이너 안에 둔다. 접속·쿼리 제한 각 5초는 임의 지정.
   compose_at "$1" exec -T db sh -ec '
@@ -101,14 +151,12 @@ rollback_count() {
 }
 rollback_allowed() {
   local id=$1 dir="$releases/$1" has_column count
-  # 기능 표식 파일명과 값은 임의 지정. 없는 기존 릴리스는 미지원으로 본다.
-  if [[ -f "$dir/release-features" ]] && grep -Fxq kakao-login "$dir/release-features"; then return 0; fi
   if has_column=$(rollback_count "$dir" "SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.users'::regclass AND attname = 'kakao_id' AND attnum > 0 AND NOT attisdropped"); then
     if [[ "$has_column" == 0 ]]; then return 0; fi
-    if [[ "$has_column" == 1 ]] && count=$(rollback_count "$dir" "SELECT count(*) FROM public.users WHERE kakao_id IS NOT NULL AND password_hash IS NULL AND deleted_at IS NULL AND role = 'MEMBER'"); then
+    if [[ "$has_column" == 1 ]] && count=$(rollback_count "$dir" "SELECT count(*) FROM public.users WHERE kakao_id IS NOT NULL AND deleted_at IS NULL AND role = 'MEMBER'"); then
       if [[ "$count" == 0 ]]; then return 0; fi
       if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
-        printf '롤백 거부: 활성 카카오 전용 회원 %s명이 릴리스 %s에서 로그인할 수 없습니다. 카카오 로그인 호환 패치로 전진 복구하세요.\n' "$count" "$id" >&2
+        printf '롤백 거부: 활성 카카오 연결 회원 %s명이 있습니다. 릴리스 %s에서 탈퇴하면 카카오 ID가 남아 재가입이 막힐 수 있습니다. 카카오 로그인 호환 패치로 전진 복구하세요.\n' "$count" "$id" >&2
         return 1
       fi
     fi
@@ -116,8 +164,41 @@ rollback_allowed() {
   printf '롤백 거부: 릴리스 %s의 카카오 로그인 DB 호환성을 확인하지 못했습니다. DB를 점검하고 카카오 로그인 호환 패치로 전진 복구하세요.\n' "$id" >&2
   return 1
 }
+prepare_rollback() {
+  local id=$1 dir="$releases/$1" app previous_dir
+  # 기능 표식 파일명과 값은 임의 지정. 지원 릴리스로 돌아갈 때는 앱을 미리 멈추지 않는다.
+  if [[ -f "$dir/release-features" ]] && grep -Fxq kakao-login "$dir/release-features"; then return 0; fi
+  # 앱을 먼저 멈춰 검사 이후 신규 연결·가입을 막는다. stop은 app에만 적용된다.
+  if ! app=$(compose_at "$dir" ps --status running -q app) || [[ -n "$app" && ! "$app" =~ ^[a-f0-9]+$ ]]; then
+    echo '롤백 거부: 실행 중인 앱 컨테이너를 하나로 특정하지 못했습니다.' >&2
+    return 1
+  fi
+  if [[ -n "$app" ]]; then
+    paused_release=$running_release
+    # 자동 복구에서는 대상 앱 기동이 실패해 전환 전 앱이 남았을 수 있다.
+    previous_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$app") || return 1
+    if [[ "$previous_dir" == "$releases/$active" ||
+          ( "$active" == legacy && ( "$previous_dir" == "$root" || "$previous_dir" == "$bootstrap" ) ) ]]; then
+      paused_release=$active
+    fi
+    paused_app=$app
+    compose_at "$dir" stop app || { echo '롤백 거부: 앱을 멈추지 못했습니다.' >&2; return 1; }
+  fi
+  rollback_allowed "$id"
+}
+resume_paused_app() {
+  [[ -n "$paused_app" ]] || return 0
+  # 중지했던 동일 컨테이너만 시작한다. 이미지나 DB·Caddy는 바꾸지 않는다.
+  if docker start "$paused_app" >/dev/null && verify_site "$paused_release" "$releases/$paused_release"; then
+    printf '롤백 전 앱 상태를 복원하고 확인했습니다: %s\n' "$paused_release" >&2
+  else
+    printf '긴급: 중지했던 앱(%s)을 다시 시작하거나 확인하지 못했습니다. 앱과 Caddy 상태를 점검하세요.\n' "$paused_release" >&2
+  fi
+  paused_app=''
+}
 activate() {
-  local id=$1 dir="$releases/$1" logs
+  local id=$1 dir="$releases/$1" logs failed=0
+  running_release=$id
   release_ok "$dir" || return 1
   printf 'Starting release %s (DB container and volume unchanged)\n' "$id"
   # No --remove-orphans/down and no dependencies: this never recreates db.
@@ -127,26 +208,40 @@ activate() {
   # Do not echo the full production app log or resolved Compose config.
   grep -Eq 'Started StartupSimApplication in ' <<< "$logs" || { echo 'Spring Boot startup log was not found.' >&2; return 1; }
   echo 'Spring Boot startup log confirmed.'
-  verify_site "$id" "$dir"
+  verify_site "$id" "$dir" || failed=1
+  verify_extra_probes || failed=1
+  return "$failed"
 }
 write_state() {
   state_tmp=$(mktemp -- "$root/.current.XXXXXXXX") || return 1
   printf '%s\n%s\n' "$1" "$2" > "$state_tmp" && mv -fT -- "$state_tmp" "$state"
 }
 finish() {
-  local rc=$?
+  local rc=$? recorded=''
   trap - EXIT HUP INT TERM
   set +e
-  if (( rc != 0 && recover )); then
+  if (( rc != 0 )) && [[ -n "$target" && "$target" != "$active" && -f "$state" && ! -L "$state" ]]; then
+    IFS= read -r recorded < "$state"
+  fi
+  if (( rc != 0 )) && [[ -n "$recorded" && "$recorded" == "$target" ]]; then
+    printf '경고: 릴리스 %s 전환이 이미 current에 기록되어 자동 복구와 삭제를 생략합니다.\n' "$target" >&2
+  elif (( rc != 0 && recover )); then
     echo '경고: 자동 복구는 호환성을 확인한 뒤 앱·프런트·배포 설정만 되돌립니다. Flyway 변경과 DB 데이터는 되돌리지 않습니다.' >&2
-    if rollback_allowed "$active" && activate "$active"; then
-      echo "Rollback verified: $active. Original operation still failed." >&2
-      if [[ -n "$installed" ]]; then rm -rf -- "$releases/$installed"; fi
+    if prepare_rollback "$active"; then
+      paused_app=''
+      if activate "$active"; then
+        echo "Rollback verified: $active. Original operation still failed." >&2
+        if [[ -n "$installed" ]]; then rm -rf -- "$releases/$installed"; fi
+      else
+        echo "긴급: $active 자동 복구 검증 실패. 양쪽 릴리스를 보존했습니다. current는 마지막 검증 기록이므로 실제 앱·Caddy와 DB 스키마를 점검하세요." >&2
+      fi
     else
-      echo "CRITICAL: Automatic rollback to $active did not verify. Inspect app/Caddy and DB schema; both releases were retained. The current record is the last verified release, not necessarily what is now running." >&2
+      resume_paused_app
+      echo "긴급: $active 자동 복구 거부. 양쪽 릴리스를 보존했습니다. current는 실제 실행 릴리스와 다를 수 있습니다." >&2
     fi
-  elif (( rc != 0 )) && [[ -n "$installed" ]]; then
-    rm -rf -- "$releases/$installed"
+  elif (( rc != 0 )); then
+    resume_paused_app
+    if [[ -n "$installed" ]]; then rm -rf -- "$releases/$installed"; fi
   fi
   if [[ -n "$staging" ]]; then rm -rf -- "$staging"; fi
   if [[ -n "$state_tmp" ]]; then rm -f -- "$state_tmp"; fi
@@ -286,7 +381,9 @@ if [[ "$mode" == rollback ]]; then
   [[ -n "$target" ]] || fail 'No previous release. Supply a retained release ID.'
   release_ok "$releases/$target" || fail "Release is not retained or is incomplete: $target."
   compose_at "$releases/$target" config --quiet
-  rollback_allowed "$target" || exit 1
+  record_extra_probes
+  running_release=$active
+  prepare_rollback "$target" || exit 1
   echo 'WARNING: Manual rollback changes app, frontend and deployment config only. DB schema and data are NOT reverted.' >&2
 else
   target=$requested
@@ -297,9 +394,11 @@ else
   installed=$target
   mv -T -- "$staging" "$releases/$target"
   staging=''
+  record_extra_probes
 fi
 
 recover=1
+paused_app=''
 activate "$target" || fail "Release verification failed: $target."
 if [[ "$active" != "$target" ]]; then
   write_state "$target" "$active"

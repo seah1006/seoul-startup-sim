@@ -38,7 +38,16 @@ function Invoke-RemoteShell([string[]]$Options, [string]$Server, [string]$Script
     if ($LASTEXITCODE -ne 0) { throw "Remote $ScriptName failed (ssh exit $LASTEXITCODE). Review the remote result above." }
 }
 
+function Assert-ExtraProbeUrls([string[]]$Urls) {
+    foreach ($url in $Urls) {
+        if ($url -cnotmatch '\Ahttps?://[A-Za-z0-9][A-Za-z0-9.-]*(?::([0-9]{1,5}))?(?:/[A-Za-z0-9._~/%+-]*)?\z' -or
+                ($Matches[1] -and ([int]$Matches[1] -lt 1 -or [int]$Matches[1] -gt 65535))) {
+            throw '추가 헬스 확인 URL의 형식이나 포트가 올바르지 않습니다.'
+        }
+    }
+}
+
 function Invoke-ReleaseRemote([string[]]$Options, [string]$Server, [string]$Operation, [string]$RemoteDir,
-    [string]$BaseUrl, [string]$Release, [string]$RemoteBundle, [switch]$DryRun) {
-    Invoke-RemoteShell $Options $Server 'release_server.sh' @($Operation, $RemoteDir, $BaseUrl, $Release, $RemoteBundle) -DryRun:$DryRun
+    [string]$BaseUrl, [string]$Release, [string]$RemoteBundle, [string[]]$ExtraProbeUrl, [switch]$DryRun) {
+    Invoke-RemoteShell $Options $Server 'release_server.sh' (@($Operation, $RemoteDir, $BaseUrl, $Release, $RemoteBundle) + $ExtraProbeUrl) -DryRun:$DryRun
 }

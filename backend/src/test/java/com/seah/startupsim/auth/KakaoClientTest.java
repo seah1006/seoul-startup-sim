@@ -63,7 +63,7 @@ class KakaoClientTest {
     }
 
     enum ReauthCase {
-        SUCCESS, ARRAY_AUDIENCE, EARLIEST_ALLOWED, LATEST_ALLOWED,
+        SUCCESS, ARRAY_AUDIENCE, START_SECOND_ALLOWED, LATEST_ALLOWED,
         MISSING, NULL_TOKEN, NON_STRING, NONCE_MISMATCH, OLD_AUTH_TIME, FUTURE_AUTH_TIME, MISSING_AUTH_TIME,
         ISSUER_MISMATCH, AUDIENCE_MISMATCH, WRONG_AUDIENCE_ARRAY, SUBJECT_MISMATCH, EXPIRED, WRONG_ALG, MALFORMED,
         PROVIDER_ERROR
@@ -89,7 +89,7 @@ class KakaoClientTest {
             String audience = UUID.randomUUID().toString();
             var client = new KakaoClient(json, audience, "", "https://example.invalid/callback",
                     local.resolve("/oauth/token"), local.resolve("/v2/user/me"));
-            var now = Instant.parse("2026-12-08T00:00:00Z");
+            var now = Instant.parse("2026-12-08T00:00:00.500Z");
             var clock = Clock.fixed(now, ZoneOffset.UTC);
             var auth = mock(AuthService.class);
             var login = new KakaoLogin(client, auth, new KakaoReauthVerifier(json, audience), clock);
@@ -114,10 +114,10 @@ class KakaoClientTest {
             claims.put("exp", now.plusSeconds(60).getEpochSecond());
             switch (scenario) {
                 case ARRAY_AUDIENCE -> claims.putArray("aud").add(audience);
-                case EARLIEST_ALLOWED -> claims.put("auth_time", now.minusSeconds(30).getEpochSecond());
+                case START_SECOND_ALLOWED -> claims.put("auth_time", now.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).getEpochSecond());
                 case LATEST_ALLOWED -> claims.put("auth_time", now.plusSeconds(30).getEpochSecond());
                 case NONCE_MISMATCH -> claims.put("nonce", secondParams.getFirst("nonce"));
-                case OLD_AUTH_TIME -> claims.put("auth_time", now.minusSeconds(31).getEpochSecond());
+                case OLD_AUTH_TIME -> claims.put("auth_time", now.minusSeconds(1).getEpochSecond());
                 case FUTURE_AUTH_TIME -> claims.put("auth_time", now.plusSeconds(31).getEpochSecond());
                 case MISSING_AUTH_TIME -> claims.remove("auth_time");
                 case ISSUER_MISMATCH -> claims.put("iss", "https://example.invalid");
@@ -137,7 +137,7 @@ class KakaoClientTest {
             else if (scenario != ReauthCase.MISSING) tokens.put("id_token", header + "." + payload + ".AA");
             body.set(json.writeValueAsString(tokens));
             String code = UUID.randomUUID().toString();
-            if (List.of(ReauthCase.SUCCESS, ReauthCase.ARRAY_AUDIENCE, ReauthCase.EARLIEST_ALLOWED,
+            if (List.of(ReauthCase.SUCCESS, ReauthCase.ARRAY_AUDIENCE, ReauthCase.START_SECOND_ALLOWED,
                     ReauthCase.LATEST_ALLOWED).contains(scenario)) {
                 assertNotNull(login.callback(code, state, false, user).deletionToken());
                 verify(auth).requireKakaoWithdrawal(user, memberId);

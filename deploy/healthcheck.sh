@@ -6,6 +6,9 @@ export LC_ALL=C
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 exec 9>.healthcheck.lock
 flock -n 9 || exit 0
+# 배포가 의도적으로 멈춘 앱을 점검이 다시 시작하지 않도록 같은 잠금을 사용한다.
+exec 8>.release.lock
+flock -n 8 || exit 0
 log=healthcheck.log
 if [[ -f "$log" && $(wc -c < "$log") -gt 1048576 ]]; then
   rotated=$(mktemp .healthcheck-log.XXXXXX)
@@ -15,7 +18,7 @@ if [[ -f "$log" && $(wc -c < "$log") -gt 1048576 ]]; then
 fi
 note() { printf '%s %s\n' "$(date -Is)" "$1" >> "$log"; }
 
-if ! app=$(timeout 10s docker compose -p sss -f docker-compose.serve.yml ps -q app 2>/dev/null) || [[ -z "$app" ]]; then
+if ! app=$(timeout 10s docker ps -q --filter status=running --filter label=com.docker.compose.project=sss --filter label=com.docker.compose.service=app 2>/dev/null) || [[ ! "$app" =~ ^[a-f0-9]+$ ]]; then
   note 'FAILED: app container unavailable'
   exit 1
 fi
@@ -33,6 +36,15 @@ if probe 8080 /api/health/db; then
   db_ok=1
 else
   note 'FAILED: /api/health/db did not return 200 (no restart on DB probe failure)'
+fi
+if ! test_command=$(timeout 10s docker inspect --format '{{json .Config.Healthcheck.Test}}' "$app" 2>/dev/null); then
+  note '실패: Docker 상태 검사 명령을 읽지 못했습니다. 재시작하지 않습니다.'
+  exit 1
+fi
+if [[ "$test_command" != *liveness* ]]; then
+  note '관측: liveness 검사 없는 앱입니다. DB 응답만 확인했고 재시작하지 않습니다.'
+  if [[ "$db_ok" == 1 ]]; then exit 0; fi
+  exit 1
 fi
 if probe 8081 /actuator/health/liveness; then
   if [[ "$db_ok" == 1 ]]; then exit 0; fi

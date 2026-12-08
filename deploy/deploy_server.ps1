@@ -7,11 +7,14 @@ param(
     [switch]$StageOnly,
     [switch]$Force,
     [switch]$Smoke,
+    # 사용자 서버의 공유 Caddy 대상 기본값은 임의 지정.
+    [AllowEmptyCollection()][string[]]$ExtraProbeUrl = @('https://hoga-158-180-72-47.sslip.io/healthz'),
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . (Join-Path $PSScriptRoot 'release_transport.ps1')
+Assert-ExtraProbeUrls $ExtraProbeUrl
 
 if ($StageOnly -and $Smoke) { throw 'Smoke cannot run with StageOnly because the app is not started.' }
 $BaseUrl = $BaseUrl.TrimEnd('/')
@@ -82,7 +85,7 @@ if ($DryRun) {
     Write-Host '[DryRun] 번들에 프런트 릴리스 SHA를 기록하고, 커밋에 카카오 V18이 있으면 기능 표식을 추가합니다.'
     Write-Host "[DryRun] tar -czf '$bundle' -C '$work' app.jar frontend/dist docker-compose.serve.yml Caddyfile backup_server.sh [release-features]"
     Invoke-ReleaseUpload $options $Server $bundle $remoteBundle -DryRun
-    Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle -DryRun
+    Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle -ExtraProbeUrl $ExtraProbeUrl -DryRun
     if ($StageOnly) {
         Write-Host '[DryRun] Remote: only DB starts on a fresh server.'
     } else {
@@ -127,7 +130,7 @@ try {
     }
     Invoke-Checked tar (@('-czf', $bundle, '-C', $work) + $bundleFiles)
     Invoke-ReleaseUpload $options $Server $bundle $remoteBundle
-    Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle
+    Invoke-ReleaseRemote $options $Server $operation $RemoteDir $BaseUrl $commit $remoteBundle -ExtraProbeUrl $ExtraProbeUrl
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

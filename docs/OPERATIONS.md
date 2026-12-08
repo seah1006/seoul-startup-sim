@@ -26,9 +26,9 @@ cd ~/sss
 docker compose -p sss -f docker-compose.serve.yml exec -T app bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8081; printf "GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; cat <&3'
 ```
 
-cron은 5분마다(임의 지정) 앱 컨테이너 안에서 DB와 JVM을 따로 확인합니다. `/api/health/db`가 200이 아니면 `~/sss/healthcheck.log`에만 기록하고, 그 결과로는 앱을 재시작하지 않습니다. Compose의 앱 healthcheck와 cron의 생존 확인은 모두 내부 `/actuator/health/liveness`를 사용합니다. 생존 확인이 실패하고 Docker도 앱을 `unhealthy`로 판단한 경우에만 앱을 재시작합니다. DB와 Caddy는 재시작하지 않습니다. `flock`으로 점검이 겹치지 않게 하며 로그는 1MiB 초과 시 마지막 1,000줄을 남깁니다(임의 지정). Docker 조회·프로브·상태 검사에는 10초, 재시작 명령에는 45초 제한을 둡니다(임의 지정). 이 점검은 서버 내부용이므로 Caddy/TLS 장애와 서버 자체 중단은 잡지 못합니다.
+cron은 5분마다(임의 지정) Docker 레이블 `com.docker.compose.project=sss`, `com.docker.compose.service=app`으로 실행 중인 앱을 찾아 DB와 JVM을 따로 확인합니다. 루트 Compose 파일은 필요하지 않습니다. `/api/health/db`가 200이 아니면 `~/sss/healthcheck.log`에만 기록하고, 그 결과로는 앱을 재시작하지 않습니다. Docker healthcheck 명령에 `liveness`가 없는 레거시 앱은 DB 상태만 관측하고 재시작하지 않습니다. 그 외에는 내부 `/actuator/health/liveness` 요청이 실패하고 Docker도 앱을 `unhealthy`로 판단한 경우에만 앱을 재시작합니다. DB와 Caddy는 재시작하지 않습니다. `flock`으로 중복 점검을 막고 배포·롤백과 `.release.lock`도 공유합니다. 로그는 1MiB 초과 시 마지막 1,000줄을 남깁니다(임의 지정). Docker 조회·프로브·상태 검사에는 10초, 재시작 명령에는 45초 제한을 둡니다(임의 지정). 이 점검은 서버 내부용이므로 Caddy/TLS 장애와 서버 자체 중단은 잡지 못합니다.
 
-아래는 메인 운영자가 실행할 명령입니다. 초기에는 서버에 `cron`, `flock`, `timeout`, Docker Compose가 있어야 합니다. `cron`이 없다면 먼저 `sudo apt-get install -y cron`을 실행합니다.
+아래는 메인 운영자가 실행할 명령입니다. 서버에는 `cron`, `flock`, `timeout`, Docker CLI가 필요합니다. 설치 스크립트가 등록하는 경로는 `$HOME/sss/healthcheck.sh`로 고정되어 있으므로 표준 설치에서는 배포 루트(`~/sss`)에 복사합니다. 별도 배포 디렉터리라면 점검 파일을 그 디렉터리에 두고 cron 경로를 직접 맞춰야 배포 잠금을 공유합니다. `cron`이 없다면 먼저 `sudo apt-get install -y cron`을 실행합니다.
 
 ```powershell
 scp -i $key deploy/healthcheck.sh deploy/install_healthcheck_cron.sh "${server}:sss/"
