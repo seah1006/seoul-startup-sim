@@ -76,9 +76,13 @@ release_ok() {
   [[ -d "$dir" && ! -L "$dir" && -s "$dir/app.jar" && -s "$dir/frontend/dist/index.html" &&
      -s "$dir/docker-compose.serve.yml" && -s "$dir/Caddyfile" ]]
 }
+# HTTP 확인 횟수와 재시도 간격은 임의 지정. 전환 전 추가 URL은 짧게 확인한다.
+probe_attempts=12
+probe_retry_delay=5
+extra_baseline_attempts=3
 probe() {
   local path=$1 expected=${2:-} attempt status
-  for ((attempt=1; attempt<=12; attempt++)); do
+  for ((attempt=1; attempt<=probe_attempts; attempt++)); do
     if [[ -n "$expected" ]]; then
       # 상태 코드를 본문 뒤에 붙여 한 번에 바이트 단위로 비교한다. SPA 폴백의 200도 거부한다.
       if "${probe_curl[@]}" --write-out '%{http_code}' "$base_url$path" | cmp -s -- - <(printf '%s200' "$expected"); then
@@ -89,7 +93,7 @@ probe() {
       printf 'HTTP 200: %s%s\n' "$base_url" "$path"
       return 0
     fi
-    if (( attempt < 12 )); then sleep 5; fi
+    if (( attempt < probe_attempts )); then sleep "$probe_retry_delay"; fi
   done
   if [[ -n "$expected" ]]; then
     printf '릴리스 확인 실패: %s%s에서 HTTP 200과 릴리스 %s의 정확한 본문이 필요합니다.\n' "$base_url" "$path" "$expected" >&2
@@ -113,13 +117,21 @@ verify_site() {
   probe /release-id.txt "$expected"
 }
 extra_status() {
-  curl -q --silent --noproxy '*' --resolve "${extra_resolves[$1]}" --max-time 5 \
-    --output /dev/null --write-out '%{http_code}' "${extra_urls[$1]}" || return 1
+  local i=$1 attempts=$2 attempt status
+  for ((attempt=1; attempt<=attempts; attempt++)); do
+    if status=$(curl -q --silent --noproxy '*' --resolve "${extra_resolves[$i]}" --max-time 5 \
+      --output /dev/null --write-out '%{http_code}' "${extra_urls[$i]}") && [[ "$status" == 200 ]]; then
+      return 0
+    fi
+    if (( attempt < attempts )); then sleep "$probe_retry_delay"; fi
+  done
+  printf '%s' "$status"
+  return 1
 }
 record_extra_probes() {
   local i status
   for i in "${!extra_urls[@]}"; do
-    if status=$(extra_status "$i") && [[ "$status" == 200 ]]; then
+    if status=$(extra_status "$i" "$extra_baseline_attempts"); then
       extra_was_healthy[$i]=1
       printf '전환 전 공유 프록시 HTTP 200: %s\n' "${extra_urls[$i]}"
     else
@@ -131,7 +143,7 @@ record_extra_probes() {
 verify_extra_probes() {
   local i status failed=0
   for i in "${!extra_urls[@]}"; do
-    if status=$(extra_status "$i") && [[ "$status" == 200 ]]; then
+    if status=$(extra_status "$i" "$probe_attempts"); then
       printf '전환 후 공유 프록시 HTTP 200: %s\n' "${extra_urls[$i]}"
     elif [[ "${extra_was_healthy[$i]}" == 1 ]]; then
       printf '공유 프록시 검증 실패: %s (%s, 전환 전 HTTP 200)\n' "${extra_urls[$i]}" "${status:-확인 실패}" >&2
@@ -169,7 +181,7 @@ prepare_rollback() {
   # 기능 표식 파일명과 값은 임의 지정. 지원 릴리스로 돌아갈 때는 앱을 미리 멈추지 않는다.
   if [[ -f "$dir/release-features" ]] && grep -Fxq kakao-login "$dir/release-features"; then return 0; fi
   # 앱을 먼저 멈춰 검사 이후 신규 연결·가입을 막는다. stop은 app에만 적용된다.
-  if ! app=$(compose_at "$dir" ps --status running -q app) || [[ -n "$app" && ! "$app" =~ ^[a-f0-9]+$ ]]; then
+  if ! app=$(compose_at "$dir" ps --status running --status restarting -q app) || [[ -n "$app" && ! "$app" =~ ^[a-f0-9]+$ ]]; then
     echo '롤백 거부: 실행 중인 앱 컨테이너를 하나로 특정하지 못했습니다.' >&2
     return 1
   fi
@@ -189,12 +201,18 @@ prepare_rollback() {
 resume_paused_app() {
   [[ -n "$paused_app" ]] || return 0
   # 중지했던 동일 컨테이너만 시작한다. 이미지나 DB·Caddy는 바꾸지 않는다.
-  if docker start "$paused_app" >/dev/null && verify_site "$paused_release" "$releases/$paused_release"; then
-    printf '롤백 전 앱 상태를 복원하고 확인했습니다: %s\n' "$paused_release" >&2
+  if ! docker inspect --type container "$paused_app" >/dev/null 2>&1; then
+    printf '경고: 중지했던 앱(%s) 컨테이너가 없거나 확인할 수 없어 재시작하지 못했습니다.\n' "$paused_release" >&2
+  elif docker start "$paused_app" >/dev/null; then
+    running_release=$paused_release
+    if verify_site "$paused_release" "$releases/$paused_release"; then
+      printf '경고: 전환 전 앱 상태를 복원하고 확인했습니다: %s\n' "$paused_release" >&2
+    else
+      printf 'CRITICAL: 중지했던 앱(%s)은 다시 시작했지만 기존 사이트를 확인하지 못했습니다. 앱과 Caddy 상태를 점검하세요.\n' "$paused_release" >&2
+    fi
   else
-    printf '긴급: 중지했던 앱(%s)을 다시 시작하거나 확인하지 못했습니다. 앱과 Caddy 상태를 점검하세요.\n' "$paused_release" >&2
+    printf 'CRITICAL: 중지했던 앱(%s)을 다시 시작하지 못했습니다. 앱과 Caddy 상태를 점검하세요.\n' "$paused_release" >&2
   fi
-  paused_app=''
 }
 activate() {
   local id=$1 dir="$releases/$1" logs failed=0
@@ -210,6 +228,7 @@ activate() {
   echo 'Spring Boot startup log confirmed.'
   verify_site "$id" "$dir" || failed=1
   verify_extra_probes || failed=1
+  if (( failed == 0 )); then paused_app=''; fi
   return "$failed"
 }
 write_state() {
@@ -226,14 +245,16 @@ finish() {
   if (( rc != 0 )) && [[ -n "$recorded" && "$recorded" == "$target" ]]; then
     printf '경고: 릴리스 %s 전환이 이미 current에 기록되어 자동 복구와 삭제를 생략합니다.\n' "$target" >&2
   elif (( rc != 0 && recover )); then
+    # 수동 전환에서 멈춘 앱은 자동 복구의 새 가드가 ID를 갱신하기 전에 먼저 살린다.
+    resume_paused_app
     echo '경고: 자동 복구는 호환성을 확인한 뒤 앱·프런트·배포 설정만 되돌립니다. Flyway 변경과 DB 데이터는 되돌리지 않습니다.' >&2
     if prepare_rollback "$active"; then
-      paused_app=''
       if activate "$active"; then
         echo "Rollback verified: $active. Original operation still failed." >&2
         if [[ -n "$installed" ]]; then rm -rf -- "$releases/$installed"; fi
       else
-        echo "긴급: $active 자동 복구 검증 실패. 양쪽 릴리스를 보존했습니다. current는 마지막 검증 기록이므로 실제 앱·Caddy와 DB 스키마를 점검하세요." >&2
+        resume_paused_app
+        echo "CRITICAL: $active 자동 복구 검증 실패. 양쪽 릴리스를 보존했습니다. current는 마지막 검증 기록이므로 실제 앱·Caddy와 DB 스키마를 점검하세요." >&2
       fi
     else
       resume_paused_app
@@ -398,7 +419,6 @@ else
 fi
 
 recover=1
-paused_app=''
 activate "$target" || fail "Release verification failed: $target."
 if [[ "$active" != "$target" ]]; then
   write_state "$target" "$active"
