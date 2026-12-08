@@ -27,7 +27,7 @@ dependencies {
     implementation 'org.hibernate.orm:hibernate-spatial'
     implementation 'org.postgresql:postgresql'
     implementation 'io.github.resilience4j:resilience4j-retry:2.3.0'
-    implementation 'io.github.resilience4j:resilience4j-ratelimiter:2.3.0'
+    implementation 'io.github.resilience4j:resilience4j-ratelimiter:2.4.0'
     implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.wiremock:wiremock-standalone:3.13.1'
