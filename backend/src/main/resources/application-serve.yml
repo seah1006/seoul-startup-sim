@@ -7,12 +7,40 @@ server:
   port: 8080
   forward-headers-strategy: framework
 app:
+  maintenance:
+    # 운영 환경에서만 실행 (03:30 KST, 임의 지정).
+    cleanup-cron: '0 30 3 * * *'
   ingest:
     schedule:
       enabled: false
   security:
     # app has no published port. Caddy overwrites XFF, on the private edge network.
     trust-proxy: true
+management:
+  server:
+    port: 8081
+    address: 127.0.0.1
+  endpoints:
+    access:
+      default: none
+    web:
+      discovery:
+        enabled: false
+      exposure:
+        include: health
+  endpoint:
+    health:
+      access: read-only
+      show-components: always
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
 logging:
+  structured:
+    format:
+      console: logstash
   level:
     root: INFO

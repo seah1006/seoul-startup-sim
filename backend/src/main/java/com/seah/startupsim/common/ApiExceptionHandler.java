@@ -2,11 +2,7 @@ package com.seah.startupsim.common;
 
 import com.seah.startupsim.ingest.IngestAlreadyRunningException;
 import com.seah.startupsim.ingest.UnknownSourceException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.time.Instant;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -21,10 +17,9 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.server.ResponseStatusException;
 
-/** 모든 API 오류 형식을 통일하며 예기치 않은 오류는 비밀을 가린 스택으로 기록한다. */
+/** 모든 API 오류 형식을 통일한다. 서버 오류 관측은 요청 필터가 담당한다. */
 @RestControllerAdvice
 public class ApiExceptionHandler {
-    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
     private final SecretMasker masker;
 
     public ApiExceptionHandler(SecretMasker masker) { this.masker = masker; }
@@ -66,9 +61,6 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<ApiError> unexpected(Exception e) {
-        StringWriter stack = new StringWriter();
-        e.printStackTrace(new PrintWriter(stack));
-        log.error("예기치 않은 요청 오류: {}", masker.mask(stack.toString()));
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "요청 처리 중 오류가 발생했습니다.");
     }
 

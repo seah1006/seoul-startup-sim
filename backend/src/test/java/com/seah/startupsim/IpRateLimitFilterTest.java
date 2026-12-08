@@ -31,6 +31,15 @@ class IpRateLimitFilterTest {
         assertEquals(201,send(filter,"/api/guest","proxy","client2").getStatus());
         assertEquals(429,send(filter,"/api/guest","proxy","client3").getStatus());
     }
+    @Test void adminLoginHasIndependentQuotaEvenWhenOnlyPublicPathsAreConfigured() throws Exception {
+        var filter = new IpRateLimitFilter("/api/auth/login", 2, 600, false, 100);
+        for (int i = 0; i < 5; i++) assertEquals(201, send(filter, "/admin/login", "client", "spoof").getStatus());
+        var response = send(filter, "/admin/login", "client", "another-spoof");
+        assertEquals(429, response.getStatus());
+        assertEquals("600", response.getHeader("Retry-After"));
+        assertTrue(response.getContentAsString().contains("관리자 로그인"));
+        assertEquals(201, send(filter, "/api/auth/login", "client", null).getStatus());
+    }
     @Test void windowExpires() throws Exception {
         var filter=new IpRateLimitFilter("/api/guest",1,1,false,2);
         assertEquals(201,send(filter,"/api/guest","client",null).getStatus());

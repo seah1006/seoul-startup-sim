@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{admin/fragments :: head('최근 오류')}"></head>
+<body>
+<header th:replace="~{admin/fragments :: nav}"></header>
+<main>
+    <h1>최근 오류</h1>
+    <p>이 인스턴스에서 발생한 5xx 오류입니다. 서버를 재시작하면 목록이 비워집니다.</p>
+    <p th:if="${errors.isEmpty()}">최근 오류가 없습니다.</p>
+    <table th:unless="${errors.isEmpty()}">
+        <thead><tr><th>시각(KST)</th><th>상태</th><th>경로 패턴</th><th>요청 ID</th><th>예외 종류</th><th>메시지</th></tr></thead>
+        <tbody><tr th:each="entry : ${errors}">
+            <td th:text="${@labels.time(entry.time)}"></td><td th:text="${entry.status}"></td>
+            <td th:text="${entry.path}"></td><td th:text="${entry.requestId}"></td>
+            <td th:text="${entry.type}"></td><td th:text="${entry.message}"></td>
+        </tr></tbody>
+    </table>
+</main>
+</body>
+</html>
