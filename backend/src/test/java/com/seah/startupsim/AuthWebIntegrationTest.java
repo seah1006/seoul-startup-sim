@@ -4,6 +4,7 @@ import com.seah.startupsim.auth.AuthException;
 import com.seah.startupsim.auth.AuthService;
 import com.seah.startupsim.auth.KakaoClient;
 import com.seah.startupsim.common.IpRateLimitFilter;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,8 +45,11 @@ class AuthWebIntegrationTest {
     static final PostgreSQLContainer<?> DB = new PostgreSQLContainer<>(
             DockerImageName.parse("postgis/postgis:16-3.5").asCompatibleSubstituteFor("postgres"));
 
+    private static final String TEST_AUDIENCE = UUID.randomUUID().toString();
+
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
+        registry.add("KAKAO_REST_API_KEY", () -> TEST_AUDIENCE);
         registry.add("spring.datasource.url", DB::getJdbcUrl);
         registry.add("spring.datasource.username", DB::getUsername);
         registry.add("spring.datasource.password", DB::getPassword);
@@ -217,11 +222,28 @@ class AuthWebIntegrationTest {
 
     String authorize(String mode, String token, String currentPassword) throws Exception {
         when(kakao.enabled()).thenReturn(true);
-        when(kakao.authorizeUrl(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyBoolean()))
-                .thenAnswer(call -> call.getArgument(0));
+        when(kakao.authorizeUrl(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.nullable(String.class)))
+                .thenAnswer(call -> "https://example.invalid/authorize?state=" + call.getArgument(0)
+                        + (call.getArgument(1) == null ? "" : "&nonce=" + call.getArgument(1)));
         Map<String, ?> payload = currentPassword == null ? Map.of("mode", mode) : Map.of("mode", mode, "currentPassword", currentPassword);
-        return json.readTree(mvc.perform(kakaoRequest("authorize", payload, token))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("url").asText();
+        return authorizeUrl(payload, token).split("&", 2)[0].substring("state=".length());
+    }
+
+    private String authorizeUrl(Map<String, ?> payload, String token) throws Exception {
+        return URI.create(json.readTree(mvc.perform(kakaoRequest("authorize", payload, token))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("url").asText()).getQuery();
+    }
+
+    private String authorizeReauth(String session, String code, String memberId) throws Exception {
+        String[] params = authorizeUrl(Map.of("mode", "reauth"), session).split("&", 2);
+        String nonce = params[1].substring("nonce=".length());
+        long now = clock.instant().getEpochSecond();
+        var encoder = Base64.getUrlEncoder().withoutPadding();
+        String header = encoder.encodeToString(json.writeValueAsBytes(Map.of("alg", "RS256")));
+        String claims = encoder.encodeToString(json.writeValueAsBytes(Map.of("iss", "https://kauth.kakao.com",
+                "aud", TEST_AUDIENCE, "nonce", nonce, "sub", memberId, "auth_time", now, "exp", now + 60)));
+        when(kakao.exchange(code)).thenReturn(new KakaoClient.Exchange(memberId, header + "." + claims + ".AA"));
+        return params[0].substring("state=".length());
     }
 
     MockHttpServletRequestBuilder kakaoRequest(String endpoint, Map<String, ?> payload, String token) {
@@ -306,8 +328,7 @@ class AuthWebIntegrationTest {
         mvc.perform(body(delete("/api/auth/me"), Map.of("confirmNickname", result.path("user").path("nickname").asText()))
                 .header("Authorization", header)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("KAKAO_REAUTH_REQUIRED"));
         String wrongCode = id();
-        when(kakao.memberId(wrongCode)).thenReturn("500004");
-        mvc.perform(callback(authorize("reauth", session), wrongCode, false, session))
+        mvc.perform(callback(authorizeReauth(session, wrongCode, "500004"), wrongCode, false, session))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("KAKAO_ACCOUNT_MISMATCH"));
         String otherSession = json.readTree(mvc.perform(callback(authorize("login", null), code, false, null))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("token").asText();
@@ -356,7 +377,7 @@ class AuthWebIntegrationTest {
     }
 
     private String deletionToken(String code, String session) throws Exception {
-        String state = authorize("reauth", session);
+        String state = authorizeReauth(session, code, "500003");
         var response = mvc.perform(callback(state, code, false, session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.token").isEmpty())
                 .andExpect(jsonPath("$.deletionToken").isNotEmpty()).andReturn().getResponse().getContentAsString();
@@ -378,7 +399,7 @@ class AuthWebIntegrationTest {
         mvc.perform(kakaoRequest("authorize", Map.of("mode", "link", "currentPassword", password), member.token()))
                 .andExpect(status().isLocked()).andExpect(jsonPath("$.code").value("ACCOUNT_LOCKED"));
         org.mockito.Mockito.verify(kakao, org.mockito.Mockito.never()).authorizeUrl(
-                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.nullable(String.class));
         when(clock.instant()).thenReturn(start.plus(Duration.ofMinutes(16)));
         assertNotNull(authorize("link", member.token(), password));
     }

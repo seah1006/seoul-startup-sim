@@ -1,14 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Login, MyAccount } from '../components/Auth';
 import { KakaoCallback } from '../components/Kakao';
 import { Legal } from '../components/Legal';
 import { authApi } from '../api/auth';
-import { guestStorageKey } from '../api/client';
+import { ApiError, guestStorageKey } from '../api/client';
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -96,4 +97,21 @@ it('카카오 연결에는 비밀번호 확인이 필요하고 해제 전에 다
   ).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '카카오 연결 해제' }));
   expect(await screen.findByRole('button', { name: '카카오 계정 연결' })).toBeInTheDocument();
+});
+
+it('재인증을 확인하지 못하면 일반 브라우저를 안내하고 탈퇴 확정을 막는다', async () => {
+  sessionStorage.setItem('sss-kakao-flow', JSON.stringify({ state: 'test', mode: 'reauth', target: '/me' }));
+  vi.spyOn(authApi, 'kakaoCallback').mockRejectedValueOnce(
+    new ApiError(400, '재인증 확인 실패', 'KAKAO_REAUTH_UNVERIFIED'),
+  );
+  const remove = vi.spyOn(authApi, 'remove');
+  render(
+    <MemoryRouter initialEntries={['/auth/kakao/callback?state=test&code=test']}>
+      <KakaoCallback />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent('일반 브라우저에서 다시 시도');
+  expect(screen.getByRole('link', { name: '다시 시작하기' })).toHaveAttribute('href', '/me');
+  expect(screen.queryByRole('button', { name: '탈퇴 확정' })).not.toBeInTheDocument();
+  expect(remove).not.toHaveBeenCalled();
 });
