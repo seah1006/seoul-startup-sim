@@ -22,16 +22,18 @@ public class KakaoLogin {
     private final Map<String, DeletionProof> deletionProofs = new HashMap<>();
     private final KakaoClient client;
     private final AuthService auth;
+    private final KakaoReauthVerifier verifier;
     private final Clock clock;
 
-    public KakaoLogin(KakaoClient client, AuthService auth, Clock clock) {
+    public KakaoLogin(KakaoClient client, AuthService auth, KakaoReauthVerifier verifier, Clock clock) {
         this.client = client;
         this.auth = auth;
+        this.verifier = verifier;
         this.clock = clock;
     }
 
     private record Pending(String mode, Long userId, String session, Instant expires,
-            String kakaoId, String codeHash) {}
+            String kakaoId, String codeHash, Instant issuedAt, String nonce) {}
 
     private record DeletionProof(long userId, String session, String kakaoId, Instant expires) {}
 
@@ -49,9 +51,11 @@ public class KakaoLogin {
         if (link) auth.confirmLinkPassword(user, currentPassword);
         if (reauth) auth.requireKakaoWithdrawal(user, null);
         String state = UUID.randomUUID().toString();
+        Instant issuedAt = clock.instant();
+        String nonce = reauth ? UUID.randomUUID().toString() : null; // URL에 안전한 UUID v4 형식, 임의 지정
         put(state, new Pending(mode, user == null ? null : user.userId(), user == null ? null : user.tokenHash(),
-                clock.instant().plus(STATE_TTL), null, null));
-        return client.authorizeUrl(state, reauth);
+                issuedAt.plus(STATE_TTL), null, null, issuedAt, nonce));
+        return client.authorizeUrl(state, nonce);
     }
 
     public CallbackResult callback(String code, String state, Boolean agreed, AuthenticatedUser user) {
@@ -61,18 +65,20 @@ public class KakaoLogin {
         }
         String codeHash = AuthService.hash(code);
         Pending pending = take(state, user, codeHash);
-        String kakaoId = pending.kakaoId() == null ? client.memberId(code) : pending.kakaoId();
         if ("reauth".equals(pending.mode())) {
-            auth.requireKakaoWithdrawal(user, kakaoId);
-            return new CallbackResult(null, auth.me(user.userId()), issueDeletion(user, kakaoId));
+            var exchange = client.exchange(code);
+            verifier.verify(exchange, pending.nonce(), pending.issuedAt(), clock.instant());
+            auth.requireKakaoWithdrawal(user, exchange.memberId());
+            return new CallbackResult(null, auth.me(user.userId()), issueDeletion(user, exchange.memberId()));
         }
+        String kakaoId = pending.kakaoId() == null ? client.memberId(code) : pending.kakaoId();
         try {
             var result = auth.kakao(kakaoId, "link".equals(pending.mode()), user, Boolean.TRUE.equals(agreed));
             return new CallbackResult(result.token(), result.user(), null);
         } catch (AuthException exception) {
             if (pending.kakaoId() == null && "TERMS_REQUIRED".equals(exception.code)) {
                 put(state, new Pending("login", pending.userId(), pending.session(),
-                        clock.instant().plus(CONSENT_TTL), kakaoId, codeHash));
+                        clock.instant().plus(CONSENT_TTL), kakaoId, codeHash, pending.issuedAt(), null));
             }
             throw exception;
         }

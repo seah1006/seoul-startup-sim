@@ -104,7 +104,11 @@ export function KakaoCallback() {
       },
       (exception: ApiError) => {
         if (!active) return;
-        if (exception.code === 'TERMS_REQUIRED') setConsent(true);
+        if (exception.code === 'KAKAO_REAUTH_UNVERIFIED') {
+          setError(
+            '카카오 재인증을 확인하지 못했습니다. 카카오톡 앱 안 브라우저가 아닌 일반 브라우저에서 다시 시도해 주세요.',
+          );
+        } else if (exception.code === 'TERMS_REQUIRED') setConsent(true);
         else {
           setAlreadyMember(exception.code === 'ALREADY_MEMBER');
           setError(exception.message);

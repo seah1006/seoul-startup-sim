@@ -47,15 +47,29 @@ public class KakaoClient {
         return !key.isBlank() && !redirect.isBlank();
     }
 
-    public String authorizeUrl(String state, boolean reauth) {
+    public String authorizeUrl(String state, String nonce) {
         var builder = UriComponentsBuilder.fromUriString("https://kauth.kakao.com/oauth/authorize")
                 .queryParam("response_type", "code").queryParam("client_id", "{key}")
                 .queryParam("redirect_uri", "{redirect}").queryParam("state", "{state}");
-        if (reauth) builder.queryParam("prompt", "login");
+        if (nonce != null) {
+            return builder.queryParam("prompt", "login").queryParam("nonce", "{nonce}")
+                    .encode().buildAndExpand(key, redirect, state, nonce).toUriString();
+        }
         return builder.encode().buildAndExpand(key, redirect, state).toUriString();
     }
 
     public String memberId(String code) {
+        return exchange(code).memberId();
+    }
+
+    public record Exchange(String memberId, String idToken) {
+        @Override
+        public String toString() {
+            return "KakaoClient.Exchange"; // 인증 응답의 원문을 진단 메시지에 노출하지 않는다.
+        }
+    }
+
+    public Exchange exchange(String code) {
         String form = "grant_type=authorization_code&client_id=" + encode(key)
                 + "&redirect_uri=" + encode(redirect) + "&code=" + encode(code);
         if (!secret.isBlank()) form += "&client_secret=" + encode(secret);
@@ -63,13 +77,16 @@ public class KakaoClient {
             var exchange = send(HttpRequest.newBuilder(tokenEndpoint).timeout(TIMEOUT)
                     .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(form)).build());
-            String access = json.readTree(exchange).path("access_token").asText("");
+            var tokens = json.readTree(exchange);
+            String access = tokens.path("access_token").asText("");
             if (access.isBlank()) throw unavailable();
             var profile = send(HttpRequest.newBuilder(memberEndpoint).timeout(TIMEOUT)
                     .header("Authorization", "Bearer " + access).GET().build());
             var id = json.readTree(profile).path("id");
             if (!id.isIntegralNumber() || !id.canConvertToLong() || id.asLong() <= 0) throw unavailable();
-            return Long.toString(id.asLong());
+            var idToken = tokens.path("id_token");
+            return new Exchange(Long.toString(id.asLong()), idToken.isMissingNode() || idToken.isNull()
+                    ? null : idToken.asText(""));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw unavailable();
