@@ -1,5 +1,6 @@
 import { NumericText } from './NumericText';
 import { EndingBoardEntry } from './BoardEntry';
+import { ConfirmDialog } from './ConfirmDialog';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, useMock } from '../api/client';
@@ -335,9 +336,17 @@ export function SellButton({ game, onGame }: { game: GameState; onGame: (g: Game
         </p>
       )}
       {confirm && (
-        <div className="card" role="dialog" aria-modal="true" aria-labelledby="sell-title">
-          <h3 id="sell-title">가게를 매각하고 은퇴할까요?</h3>
+        <ConfirmDialog
+          title="가게를 매각하고 은퇴할까요?"
+          busy={busy}
+          onClose={() => setConfirm(false)}
+        >
           <p>매각하면 이번 창업을 종료하며 되돌릴 수 없습니다.</p>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
           <div className="choices">
             <button disabled={busy} onClick={() => setConfirm(false)}>
               취소
@@ -346,9 +355,9 @@ export function SellButton({ game, onGame }: { game: GameState; onGame: (g: Game
               {busy ? '매각 중…' : '매각 확정'}
             </button>
           </div>
-        </div>
+        </ConfirmDialog>
       )}
-      {error && (
+      {error && !confirm && (
         <p role="alert" className="error">
           {error}
         </p>

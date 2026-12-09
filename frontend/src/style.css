@@ -602,14 +602,24 @@ td {
   font: inherit;
   resize: vertical;
 }
-.board-detail dialog {
+.board-detail dialog,
+.confirm-dialog {
   width: min(440px, calc(100% - 32px));
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   padding: 20px;
 }
-.board-detail dialog::backdrop {
+.board-detail dialog::backdrop,
+.confirm-dialog::backdrop {
   background: var(--ink);
+}
+/* Modern Web Guidance(dialog): 모달 안의 스크롤이 뒤 페이지로 번지지 않게 한다. */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .header-links {

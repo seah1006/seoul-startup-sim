@@ -6,6 +6,7 @@ import type { UserMe } from '../api/auth';
 import { guestStorageKey, ApiError } from '../api/client';
 import { Agreement } from './Legal';
 import { KakaoButton } from './Kakao';
+import { ConfirmDialog } from './ConfirmDialog';
 import { validPassword } from '../api/mock/auth';
 export function useUser() {
   const [user, setUser] = useState<UserMe>();
@@ -283,8 +284,7 @@ export function MyAccount() {
       )}
       <button onClick={() => setConfirm(true)}>회원 탈퇴</button>
       {confirm && (
-        <div role="dialog" aria-modal="true" aria-label="회원 탈퇴 확인">
-          <h2>정말 탈퇴할까요?</h2>
+        <ConfirmDialog title="정말 탈퇴할까요?" busy={busy} onClose={() => setConfirm(false)}>
           <p>탈퇴하면 로그인할 수 없으며 작성자 닉네임은 변경되지만 글과 기록은 남아요.</p>
           {u.hasPassword ? (
             <form onSubmit={(e) => void act(e, 'delete')}>
@@ -300,13 +300,14 @@ export function MyAccount() {
               <KakaoButton mode="reauth" target="/me" />
             </>
           )}
-          <button type="button" onClick={() => setConfirm(false)}>
+          {error && <p role="alert">{error}</p>}
+          <button type="button" disabled={busy} onClick={() => setConfirm(false)}>
             취소
           </button>
-        </div>
+        </ConfirmDialog>
       )}
       {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && !confirm && <p role="alert">{error}</p>}
     </section>
   );
 }
