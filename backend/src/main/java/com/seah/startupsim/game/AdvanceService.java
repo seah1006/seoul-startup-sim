@@ -1,6 +1,7 @@
 package com.seah.startupsim.game;
 
 import com.seah.startupsim.game.GameResponses.Advanced;
+import com.seah.startupsim.common.Monitored;
 import java.time.Clock;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -37,6 +38,7 @@ public class AdvanceService {
     }
 
     /** 결산·원장·종료·이벤트 표현·멱등 응답은 실패 시 함께 롤백해야 한다. */
+    @Monitored("game.advance")
     @Transactional
     public Advanced advance(long id, long user, String key, long expectedVersion) {
         validateKey(key);

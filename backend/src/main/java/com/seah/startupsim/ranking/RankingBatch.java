@@ -1,6 +1,7 @@
 package com.seah.startupsim.ranking;
 
 import com.seah.startupsim.game.GameRecordRepository;
+import com.seah.startupsim.common.Monitored;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -42,6 +43,7 @@ public class RankingBatch {
         return List.copyOf(dates);
     }
 
+    @Monitored(value = "ranking.refresh", slowMs = 5000)
     @Transactional
     public Refresh refresh(Instant now) {
         List<LocalDate> dates = targetDates(now);

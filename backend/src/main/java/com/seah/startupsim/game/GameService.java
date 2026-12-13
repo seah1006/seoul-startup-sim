@@ -1,6 +1,7 @@
 package com.seah.startupsim.game;
 
 import com.seah.startupsim.catalog.IndustryMappingPort;
+import com.seah.startupsim.common.Monitored;
 import com.seah.startupsim.game.GameResponses.DecisionSaved;
 import com.seah.startupsim.game.GameResponses.State;
 import com.seah.startupsim.game.GameTypes.Create;
@@ -28,6 +29,7 @@ public class GameService {
     }
 
     /** 진행 중 원본 데이터가 갱신되어도 같은 게임의 계산 근거가 바뀌지 않게 고정한다. */
+    @Monitored("game.create")
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public State create(long user, Create request) {
         if (request.focusStats().stream().distinct().count() != request.focusStats().size()
@@ -86,6 +88,7 @@ public class GameService {
     }
 
     /** 고정된 상권과 업종의 실제 점포만 복사해 경쟁점의 출처를 유지한다. */
+    @Monitored("game.shop")
     @Transactional
     public State shop(long id, long user, Shop request) {
         Game game = repository.game(id, user, true);
