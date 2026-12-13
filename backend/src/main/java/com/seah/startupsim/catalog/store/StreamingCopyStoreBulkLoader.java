@@ -1,5 +1,6 @@
 package com.seah.startupsim.catalog.store;
 
+import com.seah.startupsim.common.Monitored;
 import java.io.IOException;
 import java.io.PipedReader;
 import java.io.PipedWriter;
@@ -28,6 +29,7 @@ public class StreamingCopyStoreBulkLoader {
         return load(file, limit, snapshot, version, false);
     }
 
+    @Monitored(value = "stores.copy-load", slowMs = 120000)
     public StoreCsvParser.Counts load(Path file, int limit, String snapshot, Long version, boolean replace) {
         return jdbc.execute((ConnectionCallback<StoreCsvParser.Counts>) connection -> {
             String table = "store_stream_" + UUID.randomUUID().toString().replace("-", "");
