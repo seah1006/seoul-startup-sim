@@ -96,7 +96,7 @@
 - [x] 밸런스 시뮬레이터(실데이터 읽기 전용) + 업종별 원가율·임대료 조정 → [docs/balance/BALANCE_REPORT.md](docs/balance/BALANCE_REPORT.md)
 - [x] 코드 리뷰(REVIEW-1)·화면 QA(QA-1) 지적 반영
 - [ ] 실데이터 통합 QA-2, 전환점 빈도 점검
-- [ ] 배포, 발표 자료
+- [x] 배포, 발표 자료
 
 자세한 설계는 [docs/DESIGN.md](docs/DESIGN.md)에 정리되어 있습니다.
 
